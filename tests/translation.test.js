@@ -66,8 +66,9 @@ function loadSidepanelHelpers({
     YTD_SETTINGS: {},
   };
   sandbox.globalThis = sandbox;
-  vm.runInNewContext(read("sidepanel.js"), sandbox);
-  return sandbox.__YTD_TRANSCRIPT_TESTING__;
+  const context = vm.createContext(sandbox);
+  vm.runInContext(read("sidepanel.js"), context);
+  return { ...sandbox.__YTD_TRANSCRIPT_TESTING__, context };
 }
 
 function loadBackgroundHelpers({
@@ -78,8 +79,10 @@ function loadBackgroundHelpers({
     aiModel: "deepseek-v4-flash",
   },
   fetchImpl = fetch,
+  setAccessLevel = () => Promise.resolve(),
   setTimeoutImpl = () => 0,
   clearTimeoutImpl = () => {},
+  onTabUpdated = { addListener() {} },
   sidePanel = {
     setPanelBehavior() {},
     setOptions: () => Promise.resolve(),
@@ -96,11 +99,12 @@ function loadBackgroundHelpers({
     AbortController,
     setTimeout: setTimeoutImpl,
     clearTimeout: clearTimeoutImpl,
+    crypto: require("node:crypto").webcrypto,
     importScripts() {},
     chrome: {
       storage: {
         local: {
-          setAccessLevel: () => Promise.resolve(),
+          setAccessLevel,
           get: async (key) => {
             if (key === null) return { ...localStorage };
             if (Array.isArray(key)) {
@@ -120,64 +124,90 @@ function loadBackgroundHelpers({
       sidePanel,
       runtime: {
         onInstalled: listeners,
+        onStartup: listeners,
         onMessage: listeners,
         openOptionsPage() {},
         getURL: (resourcePath) => `chrome-extension://test/${resourcePath}`,
         sendMessage: () => Promise.resolve({ success: true }),
       },
-      tabs: { onUpdated: listeners, onActivated: listeners },
+      tabs: { onUpdated: onTabUpdated, onActivated: listeners },
     },
-    YTD_SETTINGS: {
-      STORAGE_KEY: "ytd_settings",
-      normalize: (value) => value,
-      chatCompletionsUrl: (baseUrl) => `${baseUrl}/chat/completions`,
-      canonicalYouTubeUrl: (videoId) =>
-        `https://www.youtube.com/watch?v=${videoId}`,
-    },
+    YTD_SETTINGS: require("../settings.js"),
   };
   sandbox.globalThis = sandbox;
-  vm.runInNewContext(read("background.js"), sandbox);
-  return sandbox.__YTD_TRANSLATION_TESTING__;
+  const context = vm.createContext(sandbox);
+  for (const file of ["note-topics.js", "digest-cache.js", "background.js"]) {
+    vm.runInContext(read(file), context);
+  }
+  return { ...sandbox.__YTD_TRANSLATION_TESTING__, fetchTranscript: sandbox.fetchTranscript };
 }
 
-test("non-YouTube tabs explicitly close before their panel is disabled", async () => {
-  const calls = [];
-  const background = loadBackgroundHelpers({
+test("navigation reconciles only the affected tab as its watch page changes", async () => {
+  const changes = [];
+  let onUpdated;
+  loadBackgroundHelpers({
+    onTabUpdated: { addListener(listener) { onUpdated = listener; } },
     sidePanel: {
       setPanelBehavior() {},
-      close: async (options) => calls.push(["close", options]),
-      setOptions: async (options) => calls.push(["setOptions", options]),
+      setOptions: async options => changes.push({ ...options }),
     },
   });
-
-  await background.updatePanelForTab(17, "https://example.com/page", 4);
-
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
-    ["close", { tabId: 17 }],
-    ["setOptions", { tabId: 17, enabled: false }],
+  const watch = "https://www.youtube.com/watch?v=video123";
+  await onUpdated(17, { status: "loading" }, { pendingUrl: "https://example.com/", url: watch });
+  await onUpdated(17, { status: "complete" }, { url: watch });
+  await onUpdated(17, { title: "New title" }, { url: watch });
+  assert.deepEqual(changes, [
+    { tabId: 17, enabled: false },
+    { tabId: 17, path: "sidepanel.html?tabId=17", enabled: true },
   ]);
 });
 
-test("a global panel closes by window when the tab close is rejected", async () => {
+test("private settings must be available before using a provider", async () => {
+  let calls = 0;
+  const worker = loadBackgroundHelpers({
+    setAccessLevel: async () => { throw new Error("Storage unavailable"); },
+    fetchImpl: async () => { calls++; },
+  });
+  const result = await worker.callAiTranslation("Translate.", "Lesson.");
+  assert.equal(result.success, false);
+  assert.match(result.error, /restrict access/);
+  assert.equal(calls, 0);
+});
+
+test("both Supadata requests keep credentials at the configured endpoint", async () => {
   const calls = [];
-  const background = loadBackgroundHelpers({
-    sidePanel: {
-      setPanelBehavior() {},
-      close: async (options) => {
-        calls.push(["close", options]);
-        if (options.tabId) throw new Error("Global panel");
-      },
-      setOptions: async (options) => calls.push(["setOptions", options]),
+  const worker = loadBackgroundHelpers({
+    settings: { supadataApiKey: "fixture" },
+    setTimeoutImpl: callback => setTimeout(callback, 0),
+    fetchImpl: async (url, options) => {
+      calls.push({ url: new URL(url), options });
+      if (calls.length === 1) return Response.json({ jobId: "lecture" }, { status: 202 });
+      return Response.json({ status: "completed", content: [{ text: "A lesson." }] });
     },
   });
+  assert.equal((await worker.fetchTranscript("example01")).success, true);
+  assert.deepEqual(calls.map(call => call.url.pathname), ["/v1/transcript", "/v1/transcript/lecture"]);
+  for (const { url, options } of calls) {
+    assert.equal(url.origin, "https://api.supadata.ai");
+    assert.equal(options.headers["x-api-key"], "fixture");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.referrerPolicy, "no-referrer");
+  }
+});
 
-  await background.updatePanelForTab(17, "https://example.com/page", 4);
-
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
-    ["close", { tabId: 17 }],
-    ["close", { windowId: 4 }],
-    ["setOptions", { tabId: 17, enabled: false }],
-  ]);
+test("provider diagnostics omit remote error bodies", async () => {
+  const worker = loadBackgroundHelpers({
+    settings: { supadataApiKey: "fixture", aiApiKey: "fixture" },
+    fetchImpl: async () => Response.json({ message: "Private diagnostic text" }, { status: 503 }),
+  });
+  const ai = await worker.callAiTranslation("Translate.", "Lesson.");
+  const captions = await worker.fetchTranscript("example01");
+  for (const result of [ai, captions]) {
+    assert.equal(result.success, false);
+    assert.match(result.error, /503/);
+    assert.doesNotMatch(result.error, /Private diagnostic text/);
+  }
 });
 
 function createFakeTimers() {
@@ -260,31 +290,44 @@ test("new videos default to Original while returning videos restore their choice
   assert.equal(await loadDisplayLanguageMode("unseen-video"), "original");
 });
 
-test("Overview shares the Transcript batch generation and retries when opened", () => {
-  const js = read("sidepanel.js");
-  const transcriptFunction = js.match(
-    /async function translateTranscript\(\)[\s\S]*?\n}\n\nfunction setTranslatingSpinner/,
-  )?.[0];
+test("switching result tabs translates only visible excerpts and reuses completed batches", async () => {
+  const requests = [];
+  const { context } = loadSidepanelHelpers({
+    sendMessage: async message => {
+      const batch = structuredClone(message.content.segments);
+      requests.push(batch);
+      return {
+        success: true,
+        translatedContent: { segments: batch.map(({ id }) => ({ id, text: "中文译文。" })) },
+      };
+    },
+  });
+  context.document.getElementById = () => ({ style: {}, scrollTop: 0 });
+  // Only DOM rendering is stubbed. Exercise the actual tab handler, note
+  // selection, batching and provider message construction.
+  context.renderNotes = () => {};
+  context.renderAnalysisResults = () => {};
+  context.setTranslatingSpinner = () => {};
+  vm.runInContext(`
+    currentVideoId = "video123";
+    digestState = "results";
+    currentTranscriptMode = "bilingual";
+    currentAnalysis = { chapters: [{ title: "Public chapter" }], keyQuotes: [] };
+    savedNotes = [
+      { id: "a", videoId: "video123", text: "Public excerpt", annotation: "Private thought", topic: "Manual topic" },
+      { id: "b", videoId: "videoABC", text: "Excerpt from a different video" },
+    ];
+  `, context);
 
-  assert.ok(transcriptFunction);
-  assert.doesNotMatch(transcriptFunction, /translationGeneration \+= 1/);
-  assert.match(js, /const TRANSLATION_BATCH_SIZE = 3/);
-  assert.match(
-    js,
-    /const batch = missing\.slice\(start, start \+ TRANSLATION_BATCH_SIZE\)[\s\S]*?rerender\(\);[\s\S]*?await updateCache\(\)/,
-  );
-  assert.match(
-    js,
-    /tabName === "overview"[\s\S]*?currentAnalysis[\s\S]*?currentTranscriptMode !== "original"[\s\S]*?translateOverviewContent\(\)/,
-  );
-  assert.match(
-    js,
-    /Translate only the visible tab[\s\S]*?tabName === "notes"[\s\S]*?translateNotesContent\(\)/,
-  );
-  assert.match(
-    js,
-    /activeTabName === "overview"[\s\S]*?translateOverviewContent\(\)[\s\S]*?activeTabName === "notes"[\s\S]*?translateNotesContent\(\)[\s\S]*?activeTabName === "transcript"[\s\S]*?translateTranscript\(\)/,
-  );
+  context.switchTab("overview");
+  await nextTurn();
+  assert.deepEqual(requests, [[{ id: "chapter-0-title", text: "Public chapter" }]]);
+  context.switchTab("notes");
+  await nextTurn();
+  assert.deepEqual(requests[1], [{ id: "note-a", text: "Public excerpt" }]);
+  context.switchTab("overview");
+  await nextTurn();
+  assert.equal(requests.length, 2);
 });
 
 test("transcript reading position survives a side panel close", async () => {
@@ -306,15 +349,13 @@ test("selected transcript notes keep exact text and row timestamp", async () => 
   };
   const { handleSaveNote } = loadBackgroundHelpers({
     fetchImpl: providerMustNotRun,
+    settings: {},
   });
 
-  const result = await handleSaveNote(
-    "video123",
-    92.9,
-    "Test video",
-    "Test channel",
-    "  The selected words stay exact.  ",
-  );
+  const result = await handleSaveNote({
+    videoId: "video123", timestamp: 92.9, videoTitle: "Test video",
+    channelName: "Test channel", selectedText: "  The selected words stay exact.  ",
+  });
 
   assert.equal(result.success, true);
   assert.equal(result.note.text, "The selected words stay exact.");
@@ -482,7 +523,11 @@ test("background rejects unsupported language fallthrough and malformed batches"
 
 test("all AI product requests use DeepSeek non-thinking and JSON behavior", async () => {
   const deepSeekRequests = [];
-  const successfulFetch = (requests) => async (_url, options) => {
+  const successfulFetch = (requests) => async (url, options) => {
+    assert.equal(url, "https://api.deepseek.com/chat/completions");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.referrerPolicy, "no-referrer");
     requests.push(JSON.parse(options.body));
     return {
       ok: true,
@@ -501,6 +546,7 @@ test("all AI product requests use DeepSeek non-thinking and JSON behavior", asyn
     messages: [{ role: "user", content: "Hello." }],
   });
   assert.equal(deepSeekResult.text, "translated");
+  assert.deepEqual(Object.keys(deepSeekResult), ["text"]);
   assert.deepEqual(deepSeekRequests[0].thinking, { type: "disabled" });
   assert.deepEqual(deepSeekRequests[0].response_format, {
     type: "json_object",
@@ -688,6 +734,9 @@ test("interface batches use the dedicated Overview and Notes translation prompt"
       if (url.startsWith("chrome-extension://")) {
         return { ok: true, text: async () => read("prompts/translation.md") };
       }
+      assert.equal(url, "https://api.deepseek.com/chat/completions");
+      assert.equal(options.redirect, "error");
+      assert.equal(options.credentials, "omit");
       requests.push(JSON.parse(options.body));
       return {
         ok: true,
@@ -703,7 +752,7 @@ test("interface batches use the dedicated Overview and Notes translation prompt"
   });
 
   const result = await helpers.handleTranslateContent(
-    { segments: [{ id: "note-1", text: "Saved note." }] },
+    { segments: [{ id: "note-1", text: "Saved note.", annotation: "Private draft", topic: "My category" }] },
     "interfaceBatch",
     "zh",
     "Video",
@@ -715,6 +764,9 @@ test("interface batches use the dedicated Overview and Notes translation prompt"
     requests[0].messages[0].content,
     /chapter titles, summaries, quotes, and saved notes/,
   );
+  assert.deepEqual(JSON.parse(requests[0].messages[1].content), {
+    segments: [{ id: "note-1", text: "Saved note." }],
+  });
 });
 
 test("translation message watchdog rejects, clears its timer, and ignores late replies", async () => {

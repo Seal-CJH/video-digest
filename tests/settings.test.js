@@ -61,3 +61,20 @@ test("Supadata receives a canonical YouTube URL", () => {
     /Invalid YouTube video ID/,
   );
 });
+
+test("Bilibili note IDs and timestamp links round-trip the exact video part", () => {
+  const base = "https://www.bilibili.com/video/BV1GJ411x7h7/";
+  assert.equal(settings.getWatchVideoId(base), "bili:BV1GJ411x7h7:p1");
+  const id = settings.getWatchVideoId(base + "?spm_id_from=test&p=12&t=12");
+  assert.equal(id, "bili:BV1GJ411x7h7:p12");
+  assert.ok(settings.isBilibiliVideoId(id));
+  assert.equal(settings.canonicalVideoUrl(id), base + "?p=12");
+  assert.equal(settings.timestampedVideoUrl(id, 48.4), base + "?p=12&t=48");
+  assert.equal(settings.getWatchVideoId(settings.timestampedVideoUrl(id, 48)), id);
+  assert.equal(settings.timestampedVideoUrl("ydTeb_I0b94", 48), "https://www.youtube.com/watch?v=ydTeb_I0b94&t=48s");
+  for (const url of [base + "?p=0", base + "?p=-2", base + "?p=12x", base + "comments", base.replace(".com", ".com.evil.invalid")]) {
+    assert.equal(settings.getWatchVideoId(url), null);
+  }
+  assert.throws(() => settings.canonicalYouTubeUrl(id));
+  assert.throws(() => settings.timestampedVideoUrl(id + "#injection", 48));
+});

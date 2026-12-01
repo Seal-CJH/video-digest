@@ -30,8 +30,8 @@ function createLocalStorage() {
 }
 
 test("Settings copy covers English and Simplified Chinese", () => {
-  assert.equal(options.translate("en", "pageTitle"), "YouTube Digest Settings");
-  assert.equal(options.translate("zh-CN", "pageTitle"), "YouTube Digest 设置");
+  assert.equal(options.translate("en", "pageTitle"), "Video Digest Settings");
+  assert.equal(options.translate("zh-CN", "pageTitle"), "Video Digest 设置");
   assert.equal(options.translate("en", "saveSettings"), "Save settings");
   assert.equal(options.translate("zh-CN", "saveSettings"), "保存设置");
   assert.equal(
@@ -93,6 +93,50 @@ test("non-extension preview safely persists language in localStorage", async () 
   assert.equal(options.normalizeLanguage("unsupported"), "en");
 });
 
+test("preview clears legacy credentials and only persists the language preference", async () => {
+  const local = createLocalStorage();
+  const legacy = "youtubeDigestPreview:ytd_settings";
+  local.setItem(legacy, JSON.stringify({ aiApiKey: "fixture" }));
+  local.setItem("other-app", "unchanged");
+  const preview = options.createStorageAdapter(null, local);
+  assert.equal(local.getItem(legacy), null);
+  await assert.rejects(preview.set({ ytd_settings: { aiApiKey: "fixture" } }), /installed extension/);
+  assert.deepEqual(await preview.get("ytd_settings"), {});
+  assert.equal(local.getItem(legacy), null);
+  assert.equal(local.getItem("other-app"), "unchanged");
+});
+
+test("Delete all notes removes screenshot data together and leaves settings and digests in place", async () => {
+  const vm = require("node:vm");
+  const handlers = new Map();
+  const nodes = new Map();
+  const keys = ["digest_lesson", "ytd_settings", "ytd_notes", "ytd_screenshot_note_a", "ytd_screenshot_note_b"];
+  const removals = [];
+  const context = {
+    chrome: { storage: { local: {
+      async getKeys() { return keys; },
+      async remove(selected) { removals.push(Array.from(selected)); },
+      async get() { throw new Error("Bulk deletion should not read the image data"); },
+    } } },
+    document: {
+      readyState: "loading", addEventListener() {}, querySelectorAll() { return []; },
+      getElementById(id) {
+        if (!nodes.has(id)) nodes.set(id, {
+          addEventListener(type, fn) { handlers.set(id + "/" + type, fn); },
+        });
+        return nodes.get(id);
+      },
+    },
+    location: { protocol: "chrome-extension:" },
+    YTD_SETTINGS: {},
+  };
+  vm.createContext(context);
+  vm.runInContext(read("digest-cache.js"), context);
+  vm.runInContext(read("options.js"), context);
+  await handlers.get("clearNotesBtn/click")();
+  assert.deepEqual(removals, [["ytd_notes", "ytd_screenshot_note_a", "ytd_screenshot_note_b"]]);
+});
+
 test("language controls expose a labelled group and one pressed button", () => {
   const html = read("options.html");
   assert.match(
@@ -137,14 +181,14 @@ test("customization guidance is concise and has a visible placeholder reminder",
   );
   assert.equal(
     options.translate("en", "customizationStepFolder"),
-    "Open the extracted YouTube Digest project folder in your coding agent.",
+    "Open the extracted Video Digest project folder in your coding agent.",
   );
   assert.equal(
     options.translate("zh-CN", "customizationStepFolder"),
-    "在编程 Agent 中打开 YouTube Digest 解压后的项目文件夹。",
+    "在编程 Agent 中打开 Video Digest 解压后的项目文件夹。",
   );
-  assert.doesNotMatch(html, /~\/Documents\/youtube-digest/);
-  assert.doesNotMatch(html, /%USERPROFILE%\\Documents\\youtube-digest/);
+  assert.doesNotMatch(html, /~\/Documents\/video-digest/);
+  assert.doesNotMatch(html, /%USERPROFILE%\\Documents\\video-digest/);
 });
 
 test("customization prompt switches languages and preserves technical values", () => {
@@ -157,7 +201,7 @@ test("customization prompt switches languages and preserves technical values", (
   assert.match(html, /https:\/\/dash\.supadata\.ai\/auth\/sign-up/);
   assert.match(html, /https:\/\/platform\.deepseek\.com\/api_keys/);
   assert.ok(html.includes(`>${englishPrompt}</textarea>`));
-  assert.match(chinesePrompt, /^请把当前本地 YouTube Digest 工作区改为使用/);
+  assert.match(chinesePrompt, /^请把当前本地 Video Digest 工作区改为使用/);
   assert.notEqual(chinesePrompt, englishPrompt);
   assert.match(
     englishPrompt,

@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-YouTube Digest is a small GitHub-only project. Security fixes are made on the latest code on `main` and, when releases are published, the latest GitHub release. Older snapshots are not supported.
+Video Digest is a small GitHub-only project. Security fixes are made on the latest code on `video-digest` and, when releases are published, the latest GitHub release. Older snapshots are not supported.
 
 ## Report a vulnerability privately
 
@@ -25,10 +25,10 @@ There is no guaranteed response time or bug-bounty program. Please allow a reaso
 Examples include:
 
 - API keys or private content included in source, logs, screenshots, or release ZIPs;
-- requests to network origins outside the documented YouTube, Supadata, and DeepSeek hosts;
+- requests to network origins outside the documented YouTube, Bilibili, Supadata, and DeepSeek hosts;
 - script or HTML injection through transcript, metadata, service errors, or model output;
-- access to browsing data outside the documented YouTube scope;
-- unintended transmission of notes, transcripts, or credentials;
+- access to browsing data outside the supported video pages;
+- unintended transmission of notes, screenshots, transcripts, or credentials;
 - a dependency or release-workflow compromise; and
 - bypasses of local data deletion or DeepSeek configuration controls.
 
@@ -42,3 +42,5 @@ Examples include:
 - Remember that Chrome local extension storage is not an encrypted password vault.
 
 The release tooling uses an explicit file allowlist and scans public files for common credential patterns, but automated checks cannot detect every secret.
+
+The [December 2026 review (简体中文)](docs/security-review-2026-12-01.zh-CN.md) covers the public Git history, release files, and how the extension handles provider keys.

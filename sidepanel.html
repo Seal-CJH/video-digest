@@ -3,12 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>YouTube Digest</title>
+    <title>Video Digest</title>
     <link rel="stylesheet" href="sidepanel.css" />
   </head>
   <body>
     <!-- HEADER -->
-    <!-- Note: the panel's own "YouTube Digest" title is shown by Chrome's side-panel
+    <!-- Note: the panel's own "Video Digest" title is shown by Chrome's side-panel
          title bar, so we don't repeat a logo here. -->
     <div class="header">
       <div class="header-top">
@@ -22,8 +22,8 @@
             class="settings-btn"
             id="settingsBtn"
             type="button"
-            title="Open YouTube Digest settings"
-            aria-label="Open YouTube Digest settings"
+            title="Open Video Digest settings"
+            aria-label="Open Video Digest settings"
           >
             Settings
           </button>
@@ -76,8 +76,7 @@
         <div class="welcome-icon" aria-hidden="true"></div>
         <div class="welcome-title">Ready to Digest</div>
         <div class="welcome-desc">
-          Navigate to a YouTube video and click the extension icon to get an
-          AI-powered digest.
+          Open a YouTube or Bilibili video and click the extension icon.
         </div>
       </div>
 
@@ -178,6 +177,7 @@
                 </button>
               </div>
             </div>
+            <p class="transcript-mode-notice" id="transcriptModeNotice" role="status"></p>
             <div id="transcriptList"></div>
           </div>
         </div>
@@ -214,7 +214,7 @@
                 "
               >
                 <div class="quote-text" style="font-style: normal">
-                  Quotes will be extracted when you view this tab...
+                  Preparing key quotes…
                 </div>
               </div>
             </div>
@@ -243,15 +243,40 @@
                 </button>
               </div>
             </div>
+            <div class="notes-tools" id="notesTools" hidden>
+              <label for="notesTopicFilter">Topic</label>
+              <select id="notesTopicFilter"><option value="null">All topics</option></select>
+              <button class="note-action-btn" id="exportNotesBtn" type="button" disabled
+                title="Export the selected topics for Obsidian">Export .md</button>
+            </div>
             <p class="notes-intro" id="notesIntro">
-              Move your mouse over the video and click Note to save a
-              timestamped note, or press the "n" key while the video is focused.
+              Press N in the player, or use Add note on a transcript passage.
             </p>
+            <p id="notesStatus" class="notes-status" role="status"></p>
             <div id="notesList"></div>
           </div>
         </div>
       </div>
     </div>
+
+    <dialog class="note-editor" id="noteEditor" aria-labelledby="noteEditorHeading">
+      <form id="noteEditForm">
+        <h2 id="noteEditorHeading">Edit note</h2>
+        <p class="note-source" id="noteEditorSource"></p>
+        <blockquote id="noteEditorQuote" class="note-text"></blockquote>
+        <label for="noteAnnotation">Your thoughts</label>
+        <textarea id="noteAnnotation" rows="4" placeholder="What do you want to remember?" autofocus></textarea>
+        <label for="noteTopic">Topic <span id="noteTopicOrigin" aria-live="polite"></span></label>
+        <input id="noteTopic" list="noteTopicSuggestions" autocomplete="off"
+          placeholder="Auto-file or enter a topic" />
+        <datalist id="noteTopicSuggestions"></datalist>
+        <p id="noteEditorStatus" class="notes-status" role="status"></p>
+        <div class="note-editor-actions">
+          <button class="note-action-btn" id="cancelNoteEdit" type="button">Cancel</button>
+          <button class="note-action-btn" id="saveNoteEdit" type="submit">Save changes</button>
+        </div>
+      </form>
+    </dialog>
 
     <!-- Auto-scroll follow button — appears when user scrolls away from playback position -->
     <button
@@ -263,6 +288,10 @@
     </button>
 
     <script src="settings.js"></script>
+    <script src="digest-cache.js"></script>
+    <script src="zip-store.js"></script>
+    <script src="notes-markdown.js"></script>
+    <script src="note-topic-input.js"></script>
     <script src="sidepanel.js"></script>
   </body>
 </html>

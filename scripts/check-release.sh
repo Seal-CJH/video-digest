@@ -27,8 +27,17 @@ fail() {
 public_allowlist=(
   "manifest.json"
   "background.js"
+  "bilibili-transcript.js"
   "settings.js"
   "content.js"
+  "digest-cache.js"
+  "note-card.html"
+  "note-card.css"
+  "note-card.js"
+  "note-topic-input.js"
+  "note-topics.js"
+  "notes-markdown.js"
+  "zip-store.js"
   "sidepanel.html"
   "sidepanel.css"
   "sidepanel.js"
@@ -44,6 +53,11 @@ public_allowlist=(
   "prompts/translation.md"
   "README.md"
   "README.zh-CN.md"
+  "docs/media/player-note-with-frame.png"
+  "docs/media/bilibili-part-transcript.png"
+  "docs/media/cross-video-topic-export.png"
+  "docs/media/main-transcript-search.png"
+  "docs/security-review-2026-12-01.zh-CN.md"
   "PRIVACY.md"
   "SECURITY.md"
   "LICENSE"
@@ -93,10 +107,63 @@ command -v node >/dev/null 2>&1 || fail "Node.js is required"
 credential_scan_files=("${release_files[@]}")
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   while IFS= read -r -d '' file; do
-    [[ -f "$file" && ! -L "$file" ]] || continue
     credential_scan_files+=("$file")
   done < <(git ls-files -z --cached --others --exclude-standard)
 fi
+
+node - "${credential_scan_files[@]}" <<'NODE'
+const fs = require("node:fs");
+const path = require("node:path");
+
+const patterns = [
+  ["private key block", /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/g],
+  ["OpenAI-style key", /\bsk-[A-Za-z0-9_-]{20,}\b/g],
+  ["Supadata-style key", /\bsd_[A-Za-z0-9_-]{16,}\b/g],
+  ["GitHub token", /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g],
+  ["GitHub fine-grained token", /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g],
+  ["Google API key", /\bAIza[0-9A-Za-z_-]{30,}\b/g],
+  ["Slack token", /\bxox[baprs]-[0-9A-Za-z-]{20,}\b/g],
+  ["AWS access key", /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g],
+  [
+    "credential assignment",
+    /\b(?:api[_-]?key|secret|access[_-]?token|auth[_-]?token)\b\s*[:=]\s*["'][^"'\s]{16,}["']/gi,
+  ],
+];
+
+let found = false;
+for (const file of new Set(process.argv.slice(2))) {
+  const name = path.basename(file).toLowerCase();
+  const envTemplate = /\.(?:example|sample|template)$/.test(name);
+  const privateEnv = /^\.env(?:\.|$)/.test(name) && !envTemplate;
+  const privateKey = /\.(?:key|pem|p12|pfx)$|^id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?$/.test(name);
+  if (name === "config.js" || privateEnv || privateKey) {
+    console.error(`private configuration or key file in publishable repository: ${file}`);
+    found = true;
+    continue;
+  }
+
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+  const bytes = fs.readFileSync(file);
+  let text;
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+    text = new TextDecoder("utf-16le").decode(bytes);
+  } else if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+    text = new TextDecoder("utf-16be").decode(bytes);
+  } else {
+    if (bytes.includes(0)) continue;
+    text = bytes.toString("utf8");
+  }
+  for (const [label, pattern] of patterns) {
+    pattern.lastIndex = 0;
+    if (pattern.test(text)) {
+      console.error(`possible ${label} found in publishable repository file: ${file}`);
+      found = true;
+    }
+  }
+}
+
+if (found) process.exit(1);
+NODE
 
 node - "${release_files[@]}" <<'NODE'
 const fs = require("fs");
@@ -160,6 +227,13 @@ for (const item of manifest.web_accessible_resources || []) {
 // Manifest V3 does not list importScripts() dependencies or assets referenced
 // by extension HTML, so validate those local references too.
 for (const file of releaseFiles) {
+  if (file === "README.md" || file === "README.zh-CN.md" || file === "SECURITY.md") {
+    const markdown = fs.readFileSync(file, "utf8");
+    for (const match of markdown.matchAll(/!?\[[^\]\n]*\]\(([^)\s]+)\)/g)) {
+      if (!/^[a-z]+:|^#/i.test(match[1])) referenced.add(match[1]);
+    }
+  }
+
   if (file.endsWith(".js")) {
     const source = fs.readFileSync(file, "utf8");
     for (const match of source.matchAll(
@@ -227,52 +301,16 @@ for file in "${javascript_files[@]}"; do
 done
 
 if compgen -G "tests/*.test.js" >/dev/null; then
-  node --test tests/*.test.js
+  node --test tests/*.test.js >&2
 fi
 
 if ((${#javascript_files[@]} > 0)); then
-  if grep -En \
+  if grep -El \
     'importScripts[[:space:]]*\([[:space:]]*["'\'']config\.js|(^|[^[:alnum:]_])CONFIG\.' \
     "${javascript_files[@]}" >&2; then
     fail "public JavaScript still depends on config.js/CONFIG; use Options-page storage"
   fi
 fi
-
-node - "${credential_scan_files[@]}" <<'NODE'
-const fs = require("fs");
-
-const patterns = [
-  ["private key block", /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/g],
-  ["OpenAI-style key", /\bsk-[A-Za-z0-9_-]{20,}\b/g],
-  ["Supadata-style key", /\bsd_[A-Za-z0-9_-]{16,}\b/g],
-  ["GitHub token", /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g],
-  ["GitHub fine-grained token", /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g],
-  ["Google API key", /\bAIza[0-9A-Za-z_-]{30,}\b/g],
-  ["Slack token", /\bxox[baprs]-[0-9A-Za-z-]{20,}\b/g],
-  ["AWS access key", /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g],
-  [
-    "credential assignment",
-    /\b(?:api[_-]?key|secret|access[_-]?token|auth[_-]?token)\b\s*[:=]\s*["'][^"'\s]{16,}["']/gi,
-  ],
-];
-
-let found = false;
-for (const file of process.argv.slice(2)) {
-  if (!/\.(?:js|json|html|css|md|txt|yml|yaml|sh)$/i.test(file) && file !== "LICENSE") {
-    continue;
-  }
-  const text = fs.readFileSync(file, "utf8");
-  for (const [label, pattern] of patterns) {
-    pattern.lastIndex = 0;
-    if (pattern.test(text)) {
-      console.error(`possible ${label} found in publishable repository file: ${file}`);
-      found = true;
-    }
-  }
-}
-
-if (found) process.exit(1);
-NODE
 
 log "Release checks passed (${#release_files[@]} allowlisted files)."
 

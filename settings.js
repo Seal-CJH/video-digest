@@ -46,12 +46,46 @@ var YTD_SETTINGS = (() => {
     return `${DEFAULTS.aiBaseUrl}/chat/completions`;
   }
 
+  const videoIdPattern = /^[A-Za-z0-9_-]{6,20}$/;
+  const bilibiliIdPattern = /^bili:(BV[0-9A-Za-z]{10}):p([1-9]\d{0,8})$/;
+
+  function isBilibiliVideoId(videoId) {
+    return typeof videoId === "string" && bilibiliIdPattern.test(videoId);
+  }
+
+  function getWatchVideoId(url) {
+    try {
+      const page = new URL(url);
+      if (page.origin === "https://www.bilibili.com") {
+        const video = /^\/video\/(BV[0-9A-Za-z]{10})\/?$/.exec(page.pathname);
+        const part = page.searchParams.get("p") ?? "1";
+        return video && /^[1-9]\d{0,8}$/.test(part) ? `bili:${video[1]}:p${part}` : null;
+      }
+      if (page.origin !== "https://www.youtube.com" || page.pathname !== "/watch") return null;
+      const id = page.searchParams.get("v") || "";
+      return videoIdPattern.test(id) ? id : null;
+    } catch {
+      return null;
+    }
+  }
+
   function canonicalYouTubeUrl(videoId) {
     const normalized = String(videoId || "").trim();
-    if (!/^[A-Za-z0-9_-]{6,20}$/.test(normalized)) {
+    if (!videoIdPattern.test(normalized)) {
       throw new Error("Invalid YouTube video ID.");
     }
     return `https://www.youtube.com/watch?v=${normalized}`;
+  }
+
+  function canonicalVideoUrl(videoId) {
+    const bili = bilibiliIdPattern.exec(videoId);
+    if (bili) return `https://www.bilibili.com/video/${bili[1]}/?p=${bili[2]}`;
+    return canonicalYouTubeUrl(videoId);
+  }
+
+  function timestampedVideoUrl(videoId, seconds) {
+    const time = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+    return `${canonicalVideoUrl(videoId)}&t=${time}${isBilibiliVideoId(videoId) ? "" : "s"}`;
   }
 
   return {
@@ -62,6 +96,10 @@ var YTD_SETTINGS = (() => {
     migrateLegacyCustom,
     chatCompletionsUrl,
     canonicalYouTubeUrl,
+    canonicalVideoUrl,
+    timestampedVideoUrl,
+    isBilibiliVideoId,
+    getWatchVideoId,
   };
 })();
 

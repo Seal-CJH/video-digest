@@ -1,7 +1,7 @@
 /**
  * SIDE PANEL LOGIC
  *
- * Handles the UI for YouTube Digest: video detection, transcript analysis,
+ * Handles the UI for Video Digest: video detection, transcript analysis,
  * rendering results, and export features.
  */
 
@@ -25,9 +25,13 @@ let currentVideoTitle = "";
 let currentChannelName = "";
 let currentVideoDescription = "";
 let currentVideoDuration = 0;
-let isAnalysisLoading = false; // Track if analysis is in progress
-let youtubeTabId = null; // Store the YouTube tab ID for reliable messaging
+let pendingOverview = null;
+let youtubeTabId = null;
+let digestGeneration = 0;
+let panelConfig = null;
 let errorAction = null;
+let digestState = "welcome";
+let activePanelTab = "transcript";
 
 // --- Translation state ---
 // The universal language control supports original content, Chinese, and an
@@ -43,8 +47,6 @@ let transcriptParagraphCache = new Map();
 let interfaceTranslationCache = new Map();
 let interfaceTranslationInFlight = new Set();
 let interfaceTranslationFailures = new Set();
-let currentNotes = [];
-let currentNotesFilterVideoId = null;
 const TRANSLATION_MESSAGE_TIMEOUT_MS = 130_000;
 const TRANSLATION_BATCH_SIZE = 3;
 
@@ -103,10 +105,10 @@ let lastAutoScrollTime = 0; // Timestamp of last programmatic scroll (ignores sc
 // Session storage survives a side panel close but clears when Chrome closes.
 const TRANSCRIPT_VIEW_STATE_KEY = "ytd_transcript_view_state";
 let pendingTranscriptViewState = null;
+let pendingVideoPreferences = null;
 let transcriptViewStateSaveTimer = null;
 let isRestoringTranscriptView = false;
-let selectionActionsController = null;
-let lastTranscriptScrollTop = 0;
+let lastTranscriptScrollTop = null;
 
 // ============================================================
 // TRANSCRIPT GROUPING
@@ -253,145 +255,60 @@ function groupTranscriptEntries(entries, limits = TRANSCRIPT_SEGMENT_LIMITS) {
 // ============================================================
 
 document.addEventListener("DOMContentLoaded", async () => {
+  const tabParam = new URL(window.location.href).searchParams.get("tabId");
+  if (!tabParam || !/^\d+$/.test(tabParam)) return;
+  youtubeTabId = Number(tabParam);
   setTranscriptModeButtons("original");
   setupEventListeners();
-  await evictOldCacheEntries(20);
+  await YTD_DIGEST_CACHE.prune().catch((error) => debugLog("Cache cleanup failed:", error));
 
   const configStatus = await chrome.runtime.sendMessage({
     action: "checkConfig",
   });
 
-  if (!configStatus.hasSupadataKey || !configStatus.hasAiKey) {
-    showConfigError(configStatus);
-    return;
-  }
-
-  await checkCurrentTab();
+  // A settings save received during startup is newer than this initial read.
+  if (panelConfig === null) await applyPanelConfig(configStatus);
 });
 
-// Listen for messages from the Digest button on YouTube page
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.action === "startDigestFromButton") {
-    // Load the digest for the current video. Served from cache when we've
-    // seen this video before (no API calls); fetched fresh otherwise.
-    // (This used to force-clear the cache on every click, which silently
-    // burned a transcript credit + analysis tokens per click.)
-    checkCurrentTab();
-    sendResponse({ success: true });
+async function applyPanelConfig(configStatus) {
+  const previous = panelConfig;
+  if (previous && previous.hasAiKey === configStatus.hasAiKey &&
+      previous.hasSupadataKey === configStatus.hasSupadataKey) return;
+  panelConfig = configStatus;
+  if (currentVideoId) {
+    if (previous?.hasAiKey === configStatus.hasAiKey && YTD_SETTINGS.isBilibiliVideoId(currentVideoId)) return;
+    return startDigest(currentVideoId, currentVideoUrl);
   }
-  if (message.action === "transcriptProgress") {
-    // Background is telling us the transcript fetch status changed
-    updateLoading(message.title, message.subtitle);
-    sendResponse({ success: true });
-  }
-  if (message.action === "noteSaved") {
-    // Refresh notes list when a new note is saved
-    const filterAll = document
-      .getElementById("notesFilterAll")
-      ?.classList.contains("active");
-    loadNotes(filterAll ? null : currentVideoId);
-    sendResponse({ success: true });
-  }
-  return false;
-});
-
-// ============================================================
-// FOLLOW THE ACTIVE TAB
-// ============================================================
-// The panel watches which tab is in front of it and reacts:
-//   - Front tab is NOT YouTube  -> the panel closes itself (window.close()).
-//     We do this OURSELVES rather than relying only on the background
-//     script's per-tab enable/disable, because Chrome doesn't reliably
-//     apply per-tab panel state to tabs spawned in unusual ways (e.g. a
-//     link opened from another app) — which let the panel linger on
-//     non-YouTube pages.
-//   - Front tab IS YouTube but on a different video -> refresh the digest.
-//     YouTube is a single-page app (clicking a video swaps content without
-//     a reload), so we track URL changes; startDigest() caches per video,
-//     making re-checks instant and free for already-digested videos.
-//
-// Everything is scoped to the window this panel lives in: tab switches in
-// OTHER browser windows must not close this panel or hijack its content.
-
-let navigationRefreshTimer = null;
-let panelWindowId = null;
-chrome.windows.getCurrent().then((w) => {
-  panelWindowId = w.id;
-});
-
-function scheduleDigestRefresh() {
-  // Small delay lets YouTube finish rendering the new video's title and
-  // description before we read them. Also collapses rapid-fire URL events
-  // into a single refresh.
-  clearTimeout(navigationRefreshTimer);
-  navigationRefreshTimer = setTimeout(() => {
-    checkCurrentTab();
-  }, 600);
-}
-
-function panelIsShowingResults() {
-  const results = document.getElementById("resultsState");
-  return results && results.style.display !== "none";
-}
-
-/**
- * Reacts to the URL now in front of the panel: close on non-YouTube,
- * refresh the digest when the video changed.
- */
-function handleFrontTabUrl(url) {
-  if (!(url || "").startsWith("https://www.youtube.com")) {
-    // Start the position save, then close in this same event callback. Chrome
-    // does not reliably honor window.close() after an asynchronous wait.
-    void saveCurrentTranscriptViewState();
-    window.close();
-    return;
-  }
-
-  const newVideoId = extractVideoId(url);
-  // Refresh when the video changed, or when we're not currently showing
-  // results (e.g. user went home, then clicked back into the same video).
-  if (newVideoId !== currentVideoId || !panelIsShowingResults()) {
-    scheduleDigestRefresh();
+  const generation = digestGeneration;
+  try {
+    const tab = await chrome.tabs.get(youtubeTabId);
+    if (generation === digestGeneration && configStatus === panelConfig) {
+      await handleVideoUrl(tab.url);
+    }
+  } catch (error) {
+    if (generation === digestGeneration) showState("welcome");
   }
 }
 
-/**
- * Gets the best URL from a tab update that can change the visible page.
- * The status events repeat the close request after Chrome commits the first
- * non-YouTube navigation, when an early URL event alone can be lost.
- */
+// A panel belongs to the tab encoded in its path. Chrome hides or restores
+// the panel when the active tab changes. Only navigation inside its own tab
+// changes what this document should display, including YouTube SPA navigation.
 function getNavigationUrl(changeInfo, tab) {
   if (changeInfo.url) return changeInfo.url;
-  if (changeInfo.status !== "loading" && changeInfo.status !== "complete") {
-    return "";
-  }
-  return tab.pendingUrl || tab.url || "";
+  if (changeInfo.status !== "loading" && changeInfo.status !== "complete") return "";
+  return tab?.pendingUrl || tab?.url || "";
 }
 
-// Fires when a tab starts or completes navigation, including YouTube's
-// no-reload navigation. The completion event is a deliberate second close
-// attempt for the first non-YouTube page.
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (!tab.active) return;
-  if (panelWindowId !== null && tab.windowId !== panelWindowId) return;
+  if (tabId !== youtubeTabId || panelConfig === null) return;
   const url = getNavigationUrl(changeInfo, tab);
-  if (!url) return;
-  handleFrontTabUrl(url);
+  if (url) handleVideoUrl(url);
 });
 
-// Fires when a different tab comes to the front — switching tabs, or a new
-// tab being opened (including ones opened by clicking links in other apps).
-chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
-  if (panelWindowId !== null && windowId !== panelWindowId) return;
-  try {
-    const tab = await chrome.tabs.get(tabId);
-    // Brand-new tabs may not have committed their URL yet — fall back to
-    // the pending one so we judge where the tab is actually going.
-    handleFrontTabUrl(tab.url || tab.pendingUrl || "");
-  } catch (e) {
-    // Tab closed before we could read it — nothing to do.
-  }
-});
+function handleVideoUrl(url) {
+  const videoId = YTD_SETTINGS.getWatchVideoId(url);
+  if (videoId !== currentVideoId) return startDigest(videoId, url);
+}
 
 function setupEventListeners() {
   // Tab switching
@@ -432,6 +349,17 @@ function setupEventListeners() {
   window.addEventListener("pagehide", () => {
     void saveCurrentTranscriptViewState();
   });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      void saveCurrentTranscriptViewState();
+      transcriptScrollObserver?.disconnect();
+      transcriptScrollObserver = null;
+      stopPlaybackTracking();
+    } else {
+      if (transcriptTabIsActive()) startPlaybackTracking();
+      translateVisibleTab(activePanelTab);
+    }
+  });
 
   // Follow playback button — re-enables auto-scroll after user scrolled away
   document
@@ -451,112 +379,77 @@ function setupEventListeners() {
   // Notes filter buttons
   document.getElementById("notesFilterThis")?.addEventListener("click", () => {
     setNotesFilter(false);
-    loadNotes(currentVideoId);
   });
   document.getElementById("notesFilterAll")?.addEventListener("click", () => {
     setNotesFilter(true);
-    loadNotes(null); // Load all notes
+  });
+  document.getElementById("notesTopicFilter").addEventListener("change", (event) => {
+    selectedNoteTopic = JSON.parse(event.target.value);
+    renderNotes();
+  });
+  document.getElementById("exportNotesBtn").addEventListener("click", exportNotes);
+  document.getElementById("noteEditForm").addEventListener("submit", submitNoteEdit);
+  const noteEditor = document.getElementById("noteEditor");
+  noteEditor.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.isComposing) {
+      event.preventDefault();
+      if (!document.getElementById("saveNoteEdit").disabled) {
+        document.getElementById("noteEditForm").requestSubmit();
+      }
+    }
+  });
+  noteEditor.addEventListener("close", () => {
+    if (noteEditor.open) return;
+    const trigger = noteEditorSession?.trigger;
+    noteEditorSession = null;
+    if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+  });
+  document.getElementById("cancelNoteEdit").addEventListener("click", () => {
+    noteEditor.close();
+  });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+    const settingsChange = changes[YTD_SETTINGS.STORAGE_KEY];
+    if (settingsChange) {
+      const settings = YTD_SETTINGS.normalize(settingsChange.newValue);
+      void applyPanelConfig({
+        hasSupadataKey: Boolean(settings.supadataApiKey),
+        hasAiKey: Boolean(settings.aiApiKey),
+      });
+    }
+    if (changes.ytd_notes) {
+      notesReadGeneration++;
+      savedNotes = changes.ytd_notes.newValue || [];
+      const liveKeys = new Set(savedNotes.map(note => interfaceTranslationCacheKey(
+        "notes", getNoteTranslationId(note), note.text || note.rawText || "",
+      )));
+      for (const cache of [interfaceTranslationCache, interfaceTranslationFailures]) {
+        for (const key of cache.keys()) {
+          if (key.startsWith(`${currentVideoId}:zh:notes:`) && !liveKeys.has(key)) cache.delete(key);
+        }
+      }
+      const session = noteEditorSession;
+      if (session?.note.id) {
+        const updated = savedNotes.find(item => item.id === session.note.id);
+        if (updated?.topicSource === "auto" || updated?.topicSource === "unclassified") {
+          session.note = { ...session.note, topic: updated.topic, topicSource: updated.topicSource };
+          noteTopicInput.apply(session.note);
+        }
+      }
+      renderNotes();
+    }
   });
 }
 
 function setNotesFilter(showAll) {
+  allNotesScope = showAll;
   const thisVideoButton = document.getElementById("notesFilterThis");
   const allNotesButton = document.getElementById("notesFilterAll");
   thisVideoButton?.classList.toggle("active", !showAll);
   thisVideoButton?.setAttribute("aria-pressed", String(!showAll));
   allNotesButton?.classList.toggle("active", showAll);
   allNotesButton?.setAttribute("aria-pressed", String(showAll));
-}
-
-// ============================================================
-// VIDEO DETECTION
-// ============================================================
-
-async function checkCurrentTab() {
-  try {
-    // The panel belongs only to the active tab. Looking for another open
-    // YouTube tab here can keep an old transcript visible on a non-YouTube
-    // page, so never fall back to background tabs.
-    const tabs = await chrome.tabs.query({
-      active: true,
-      lastFocusedWindow: true,
-    });
-    const tab = tabs[0] || null;
-
-    debugLog("[YouTube Digest Panel] Found tab:", tab?.id, tab?.url);
-
-    if (!tab?.url) {
-      showState("welcome");
-      return;
-    }
-
-    if (!tab.url.startsWith("https://www.youtube.com")) {
-      handleFrontTabUrl(tab.url);
-      return;
-    }
-
-    // Store the tab ID for reliable messaging later
-    youtubeTabId = tab.id;
-
-    const videoId = extractVideoId(tab.url);
-
-    if (videoId) {
-      currentVideoUrl = tab.url;
-
-      try {
-        // Route through background script for reliable message passing
-        const result = await chrome.runtime.sendMessage({
-          action: "relayToContent",
-          payload: { action: "getVideoInfo" },
-        });
-        debugLog("[YouTube Digest Panel] getVideoInfo result:", result);
-        if (result.success && result.response) {
-          currentVideoTitle = result.response.title || "";
-          currentChannelName = result.response.channelName || "";
-          currentVideoDescription = result.response.description || "";
-          currentVideoDuration = result.response.duration || 0;
-        }
-      } catch (e) {
-        console.error("[YouTube Digest Panel] getVideoInfo error:", e);
-        currentVideoTitle = "";
-        currentChannelName = "";
-        currentVideoDescription = "";
-        currentVideoDuration = 0;
-      }
-
-      startDigest(videoId, tab.url);
-    } else {
-      showState("welcome");
-    }
-  } catch (error) {
-    console.error("Tab check error:", error);
-    showState("welcome");
-  }
-}
-
-function extractVideoId(url) {
-  try {
-    const urlObj = new URL(url);
-
-    if (
-      urlObj.hostname.includes("youtube.com") &&
-      urlObj.searchParams.has("v")
-    ) {
-      return urlObj.searchParams.get("v");
-    }
-
-    if (urlObj.hostname === "youtu.be") {
-      return urlObj.pathname.slice(1);
-    }
-
-    if (urlObj.pathname.startsWith("/embed/")) {
-      return urlObj.pathname.split("/")[2];
-    }
-
-    return null;
-  } catch {
-    return null;
-  }
+  renderNotes();
 }
 
 // ============================================================
@@ -564,149 +457,162 @@ function extractVideoId(url) {
 // ============================================================
 
 async function startDigest(videoId, videoUrl) {
-  // Check if we already have this video loaded in memory
-  if (videoId === currentVideoId && currentAnalysis) {
-    showState("results");
-    return;
-  }
-
   const videoChanged = videoId !== currentVideoId;
-
-  // Every video change invalidates observer work and in-flight translations.
   if (videoChanged) {
-    translationGeneration += 1;
-    if (transcriptScrollObserver) transcriptScrollObserver.disconnect();
-    transcriptScrollObserver = null;
+    void saveCurrentTranscriptViewState();
+    lastTranscriptScrollTop = null;
+    pendingTranscriptViewState = null;
+    pendingVideoPreferences = null;
+    currentTranscriptMode = "original";
+    setTranscriptModeButtons("original");
     resetTranscriptSearch();
-    lastTranscriptScrollTop = 0;
-    pendingTranscriptViewState = await loadTranscriptViewState(videoId);
-    // An unseen video always starts in Original, so opening it never spends
-    // translation tokens. A saved choice is restored only for this video.
-    currentTranscriptMode = await loadDisplayLanguageMode(videoId);
-    document
-      .getElementById("contentArea")
-      ?.classList.toggle(
-        "restoring-transcript-view",
-        Boolean(pendingTranscriptViewState),
-      );
+    transcriptParagraphCache.clear();
+    interfaceTranslationCache.clear();
   }
-
-  // Check cache for this video
-  const cached = await loadFromCache(videoId);
-  if (cached) {
-    debugLog("Loading from cache:", videoId);
-    currentVideoId = videoId;
-    currentVideoUrl = videoUrl;
-    currentAnalysis = cached.analysis || null;
-    currentTranscript = cached.transcript;
-    currentTranscriptText = cached.transcriptText;
-    currentTranscriptTimestamped = cached.transcriptTimestamped;
-    currentTranscriptLanguage = cached.transcriptLanguage || null;
-    isAnalysisLoading = false;
-
-    // Restore semantic-segment translations from persistent storage.
-    if (cached.paragraphCache) {
-      for (const [key, value] of Object.entries(cached.paragraphCache)) {
-        transcriptParagraphCache.set(key, value);
-      }
-    }
-    if (cached.interfaceCache) {
-      for (const [key, value] of Object.entries(cached.interfaceCache)) {
-        interfaceTranslationCache.set(key, value);
-      }
-    }
-
-    if (currentVideoTitle || currentChannelName) {
-      const videoInfo = document.getElementById("videoInfo");
-      document.getElementById("videoTitle").textContent = currentVideoTitle;
-      document.getElementById("videoChannel").textContent = currentChannelName;
-      videoInfo.style.display = "block";
-    }
-
-    // Always render transcript first
-    renderTranscript();
-
-    // Render analysis if we have it cached
-    if (currentAnalysis) {
-      renderAnalysisResults(currentAnalysis);
-      highlightMomentsOnPage(currentAnalysis.keyMoments);
-    }
-
-    showState("results");
-    document.getElementById("tabsNav").style.display = "flex";
-    restorePendingTranscriptViewState(videoId);
-
-    // Load notes for this video
-    loadNotes(videoId);
-
-    // Setup explain feature
-    setupExplainFeature();
-    if (currentTranscriptMode !== "original") translateTranscript();
-    return;
-  }
-
+  hideTranscriptActions();
+  closeExplanation();
+  // Invalidate old results before looking up metadata or the saved digest.
+  const generation = ++digestGeneration;
+  const isCurrent = () => generation === digestGeneration;
+  translationGeneration += 1;
+  interfaceTranslationInFlight = new Set();
+  interfaceTranslationFailures.clear();
+  transcriptScrollObserver?.disconnect();
+  transcriptScrollObserver = null;
+  pendingOverview = null;
+  errorAction = null;
   currentVideoId = videoId;
   currentVideoUrl = videoUrl;
-  currentAnalysis = null;
   currentTranscript = null;
   currentTranscriptText = null;
   currentTranscriptTimestamped = null;
   currentTranscriptLanguage = null;
-  isAnalysisLoading = false;
+  currentAnalysis = null;
+  currentVideoTitle = "";
+  currentChannelName = "";
+  currentVideoDescription = "";
+  currentVideoDuration = 0;
+  document.getElementById("videoInfo").style.display = "none";
+  if (videoChanged) {
+    // These controls capture an excerpt from the previous video. Remove them
+    // before any storage read yields to clicks or auxiliary tab navigation.
+    for (const id of ["transcriptList", "chapterList", "quotesList", "notesList"]) {
+      document.getElementById(id).textContent = "";
+    }
+  }
 
-  if (currentVideoTitle || currentChannelName) {
-    const videoInfo = document.getElementById("videoInfo");
-    document.getElementById("videoTitle").textContent = currentVideoTitle;
-    document.getElementById("videoChannel").textContent = currentChannelName;
-    videoInfo.style.display = "block";
+  if (!videoId) {
+    showState("welcome");
+    return;
   }
 
   showState("loading");
   updateLoading("Fetching transcript", "");
-
-  const transcriptResult = await chrome.runtime.sendMessage({
-    action: "fetchTranscript",
-    videoId: videoId,
-  });
-
-  if (!transcriptResult.success) {
-    if (transcriptResult.error === "NO_SUPADATA_KEY") {
-      showError(
-        "API key missing",
-        "Add your Supadata API key in YouTube Digest Settings.",
-      );
-      return;
+  document.getElementById("transcriptModeNotice").textContent = "";
+  if (videoChanged) {
+    pendingVideoPreferences = {
+      read: Promise.all([loadTranscriptViewState(videoId), loadDisplayLanguageMode(videoId)]),
+      restoreMode: true,
+    };
+    if (activePanelTab === "notes") renderNotes();
+  }
+  if (pendingVideoPreferences) {
+    const preferences = pendingVideoPreferences;
+    const [position, mode] = await preferences.read;
+    if (!isCurrent()) return;
+    pendingVideoPreferences = null;
+    pendingTranscriptViewState = position;
+    lastTranscriptScrollTop = position?.scrollTop ?? null;
+    if (preferences.restoreMode) {
+      currentTranscriptMode = mode;
+      setTranscriptModeButtons(mode);
     }
-    showError(
-      "No transcript found",
-      transcriptResult.message || transcriptResult.error,
-    );
+  }
+  const isBilibili = YTD_SETTINGS.isBilibiliVideoId(videoId);
+  void loadNotes();
+  if (!isBilibili && panelConfig && (!panelConfig.hasSupadataKey || !panelConfig.hasAiKey)) {
+    showConfigError(panelConfig);
     return;
   }
+  try {
+    const [cached, info] = await Promise.all([
+      YTD_DIGEST_CACHE.read(videoId).catch(() => null),
+      chrome.runtime.sendMessage({
+        action: "getVideoInfo",
+        tabId: youtubeTabId,
+        videoId,
+      }).catch(() => null),
+    ]);
+    if (!isCurrent()) return;
 
-  currentTranscript = transcriptResult.transcript;
-  currentTranscriptText = transcriptResult.transcriptText;
-  currentTranscriptTimestamped = transcriptResult.transcriptTextTimestamped;
-  currentTranscriptLanguage = transcriptResult.language || null;
+    currentVideoTitle = info?.title || cached?.videoTitle || "";
+    currentChannelName = info?.channelName || cached?.channelName || "";
+    currentVideoDescription = info?.description || "";
+    currentVideoDuration = info?.duration || 0;
+    if (currentVideoTitle || currentChannelName) {
+      document.getElementById("videoTitle").textContent = currentVideoTitle;
+      document.getElementById("videoChannel").textContent = currentChannelName;
+      document.getElementById("videoInfo").style.display = "block";
+    }
 
-  // Render transcript immediately (no LLM needed)
-  renderTranscript();
-  showState("results");
-  document.getElementById("tabsNav").style.display = "flex";
-  restorePendingTranscriptViewState(videoId);
+    if (cached?.transcript) {
+      currentAnalysis = cached.analysis || null;
+      currentTranscript = cached.transcript;
+      currentTranscriptText = cached.transcriptText;
+      currentTranscriptTimestamped = cached.transcriptTimestamped || cached.transcriptText;
+      currentTranscriptLanguage = cached.transcriptLanguage || null;
+      for (const [key, value] of Object.entries(cached.paragraphCache || {})) {
+        transcriptParagraphCache.set(key, value);
+      }
+      for (const [key, value] of Object.entries(cached.interfaceCache || {})) {
+        if (key.startsWith(`${videoId}:zh:overview:`)) interfaceTranslationCache.set(key, value);
+      }
+    } else {
+      const result = await chrome.runtime.sendMessage({
+        action: "fetchTranscript", videoId, tabId: youtubeTabId,
+        videoTitle: currentVideoTitle, channelName: currentChannelName,
+      });
+      if (!isCurrent()) return;
+      if (!result.success) {
+        if (result.error === "NO_SUPADATA_KEY") {
+          showError("API key missing", "Add your Supadata API key in Video Digest Settings.");
+        } else if (isBilibili) {
+          const titles = {
+            BILIBILI_NO_SUBTITLES: "No subtitles for this part",
+            BILIBILI_LOGIN_REQUIRED: "Bilibili sign-in required",
+            BILIBILI_NETWORK: "Could not reach Bilibili",
+          };
+          showError(titles[result.error] || "Could not load Bilibili subtitles",
+            [result.message, "You can still use Notes to save a frame or your thoughts."].filter(Boolean).join(" "));
+        } else {
+          showError("No transcript found", result.message || result.error);
+        }
+        return;
+      }
+      currentTranscript = result.transcript;
+      currentTranscriptText = result.transcriptText;
+      currentTranscriptTimestamped = result.transcriptTextTimestamped;
+      currentTranscriptLanguage = result.language || null;
+    }
 
-  // Load notes for this video
-  loadNotes(videoId);
+    renderTranscript();
+    showState("results");
+    setupExplainFeature();
+    if (transcriptTabIsActive()) {
+      startPlaybackTracking();
+      restorePendingTranscriptViewState(videoId);
+    }
+    translateVisibleTab(activePanelTab);
 
-  // Setup explain feature for text selection
-  setupExplainFeature();
-  if (currentTranscriptMode !== "original") translateTranscript();
-
-  // Save transcript to cache (without analysis)
-  await saveToCache(videoId);
-
-  // DON'T run LLM analysis automatically - wait for user to click Overview tab
-  // This saves tokens when user just wants to see the transcript
+    if (currentAnalysis) {
+      renderAnalysisResults(currentAnalysis);
+      highlightMomentsOnPage(currentAnalysis.keyMoments);
+    } else {
+      void triggerAnalysis();
+    }
+  } catch (error) {
+    if (isCurrent()) showError("Could not load this video", error.message);
+  }
 }
 
 // ============================================================
@@ -728,7 +634,7 @@ function renderLocalizedContent(text, surface, id) {
   if (!original) return "";
   const cacheKey = interfaceTranslationCacheKey(surface, id, original);
   const translated = getInterfaceTranslation(surface, id, original);
-  if (currentTranscriptMode === "original") return escapeHtml(original);
+  if (currentTranscriptMode === "original" || panelConfig?.hasAiKey === false) return escapeHtml(original);
 
   const translation = translated
     ? escapeHtml(translated)
@@ -752,9 +658,11 @@ function getLocalizedPlainText(text, surface, id) {
 }
 
 async function translateInterfaceSegments(surface, segments, rerender) {
-  if (currentTranscriptMode === "original" || !segments.length) return;
+  if (!resultTabIsActive(surface) || currentTranscriptMode === "original" ||
+      panelConfig?.hasAiKey === false || !segments.length) return;
   const generation = translationGeneration;
   const videoId = currentVideoId;
+  const inFlight = interfaceTranslationInFlight;
   const missing = segments
     .filter((segment) => segment.text)
     .map((segment) => ({
@@ -769,11 +677,11 @@ async function translateInterfaceSegments(surface, segments, rerender) {
       (segment) =>
         !interfaceTranslationCache.has(segment.cacheKey) &&
         !interfaceTranslationFailures.has(segment.cacheKey) &&
-        !interfaceTranslationInFlight.has(segment.cacheKey),
+        !inFlight.has(segment.cacheKey),
     );
   if (!missing.length) return;
 
-  missing.forEach((segment) => interfaceTranslationInFlight.add(segment.cacheKey));
+  missing.forEach((segment) => inFlight.add(segment.cacheKey));
   setTranslatingSpinner(true);
   try {
     for (
@@ -781,7 +689,15 @@ async function translateInterfaceSegments(surface, segments, rerender) {
       start < missing.length;
       start += TRANSLATION_BATCH_SIZE
     ) {
-      const batch = missing.slice(start, start + TRANSLATION_BATCH_SIZE);
+      if (generation !== translationGeneration || !resultTabIsActive(surface)) break;
+      let batch = missing.slice(start, start + TRANSLATION_BATCH_SIZE);
+      if (surface === "notes") {
+        const visibleKeys = new Set(notesInView().map(note => interfaceTranslationCacheKey(
+          surface, getNoteTranslationId(note), note.text || note.rawText || "",
+        )));
+        batch = batch.filter(segment => visibleKeys.has(segment.cacheKey));
+        if (!batch.length) continue;
+      }
       let result;
       try {
         result = await sendTranslationMessage({
@@ -791,10 +707,9 @@ async function translateInterfaceSegments(surface, segments, rerender) {
           },
           contentType: "interfaceBatch",
           targetLanguage: "zh",
-          videoTitle: currentVideoTitle,
+          videoTitle: surface === "overview" ? currentVideoTitle : "",
         });
       } catch (error) {
-        console.error("[YouTube Digest] Interface batch error:", error);
         result = { success: false, error: error.message };
       }
       if (
@@ -809,6 +724,8 @@ async function translateInterfaceSegments(surface, segments, rerender) {
         result?.success ? result.translatedContent?.segments : [],
       );
       aligned.forEach((item, index) => {
+        if (surface === "notes" && !savedNotes.some(note =>
+          getNoteTranslationId(note) === batch[index].id && (note.text || note.rawText) === batch[index].text)) return;
         if (item.text) {
           interfaceTranslationCache.set(batch[index].cacheKey, item.text);
         } else {
@@ -817,16 +734,15 @@ async function translateInterfaceSegments(surface, segments, rerender) {
       });
       // Match the Transcript UX: reveal and persist every small batch as soon
       // as it returns instead of waiting for the full Overview or Notes list.
-      rerender();
-      await updateCache();
+      if (resultTabIsActive(surface)) rerender();
+      if (surface === "overview") await updateCache();
     }
   } catch (error) {
-    console.error("[YouTube Digest] Interface translation error:", error);
-    missing.forEach((segment) =>
+    if (generation === translationGeneration) missing.forEach((segment) =>
       interfaceTranslationFailures.add(segment.cacheKey),
     );
   } finally {
-    missing.forEach((segment) => interfaceTranslationInFlight.delete(segment.cacheKey));
+    missing.forEach((segment) => inFlight.delete(segment.cacheKey));
     setTranslatingSpinner(false);
   }
 }
@@ -863,23 +779,27 @@ function translateOverviewContent() {
   );
 }
 
-function getNoteTranslationId(note, index) {
-  const stablePart = String(note.id || note.createdAt || index)
+function getNoteTranslationId(note) {
+  const stablePart = String(note.id || note.createdAt || `${note.videoId}-${note.timestampSeconds}`)
     .replace(/[^A-Za-z0-9_-]/g, "-")
     .slice(0, 96);
-  return `note-${stablePart || index}`;
+  return `note-${stablePart}`;
 }
 
 function translateNotesContent() {
-  const segments = currentNotes.map((note, index) => ({
-    id: getNoteTranslationId(note, index),
-    text: note.text || "",
+  // Only selected video excerpts are eligible. Personal annotations, labels and images stay local.
+  const segments = notesInView().map(note => ({
+    id: getNoteTranslationId(note),
+    text: note.text || note.rawText || "",
   }));
   return translateInterfaceSegments("notes", segments, () => {
-    const contentArea = document.getElementById("contentArea");
-    const scrollTop = contentArea?.scrollTop || 0;
-    renderNotes(currentNotes, currentNotesFilterVideoId);
-    if (contentArea) contentArea.scrollTop = scrollTop;
+    // Keep open screenshot previews, keyboard focus and note controls in place.
+    const visible = new Map(notesInView().map(note => [getNoteTranslationId(note), note]));
+    for (const block of document.querySelectorAll("#notesList .note-text")) {
+      const id = block.closest(".note-item")?.dataset.translationId;
+      const note = visible.get(id);
+      if (note) block.innerHTML = renderLocalizedContent(note.text || note.rawText, "notes", id);
+    }
   });
 }
 
@@ -904,7 +824,7 @@ function renderAnalysisResults(analysis) {
     `;
     li.addEventListener("click", () => {
       debugLog(
-        "[YouTube Digest Panel] Chapter clicked:",
+        "[Video Digest Panel] Chapter clicked:",
         chapter.timestamp,
         chapter.timestampSeconds,
       );
@@ -935,7 +855,7 @@ function renderAnalysisResults(analysis) {
     `;
     div.addEventListener("click", () => {
       debugLog(
-        "[YouTube Digest Panel] Quote clicked:",
+        "[Video Digest Panel] Quote clicked:",
         quote.timestamp,
         quote.timestampSeconds,
       );
@@ -961,7 +881,7 @@ function renderAnalysisResults(analysis) {
     const quoteSaveNoteBtn = div.querySelector(".quote-save-note-btn");
     quoteSaveNoteBtn.addEventListener("click", async (e) => {
       e.stopPropagation();
-      await saveQuoteAsNote(quote, quoteSaveNoteBtn);
+      await openExcerptNote({ text: quote.quote, seconds: quote.timestampSeconds, trigger: quoteSaveNoteBtn });
     });
 
     quotesList.appendChild(div);
@@ -972,51 +892,6 @@ function renderAnalysisResults(analysis) {
     resultTabIsActive("overview")
   ) {
     void translateOverviewContent();
-  }
-}
-
-/**
- * Saves a key quote as a timestamped note.
- */
-async function saveQuoteAsNote(quote, btn) {
-  if (!currentVideoId) return;
-
-  const originalText = btn.textContent;
-  btn.textContent = "Saving...";
-  btn.disabled = true;
-
-  try {
-    const result = await chrome.runtime.sendMessage({
-      action: "saveNote",
-      videoId: currentVideoId,
-      timestamp: quote.timestampSeconds,
-      videoTitle: currentVideoTitle,
-      channelName: currentChannelName,
-    });
-
-    if (result.success) {
-      btn.textContent = "Saved";
-      setTimeout(() => {
-        btn.textContent = originalText;
-        btn.disabled = false;
-      }, 1500);
-      // Refresh notes list if on Notes tab
-      loadNotes(currentVideoId);
-    } else {
-      console.error("[YouTube Digest] Save quote as note failed:", result.error);
-      btn.textContent = "Error";
-      setTimeout(() => {
-        btn.textContent = originalText;
-        btn.disabled = false;
-      }, 1500);
-    }
-  } catch (error) {
-    console.error("[YouTube Digest] Save quote as note error:", error);
-    btn.textContent = "Error";
-    setTimeout(() => {
-      btn.textContent = originalText;
-      btn.disabled = false;
-    }, 1500);
   }
 }
 
@@ -1057,13 +932,53 @@ function seekFromTranscriptEntryClick(event, seconds) {
     return;
   }
 
+  if (event.pointerType === "touch" && !event.target.closest(".transcript-time")) {
+    transcriptActions?.showPassage(event.currentTarget);
+    return;
+  }
   seekTo(seconds);
+}
+
+const captionSelector =
+  ".transcript-text, .transcript-original, .transcript-translation:not(.translation-pending):not(.translation-error)";
+
+// Clip the selection against caption elements. Row controls, timestamps and
+// translation errors can lie between the endpoints of a multi-row selection.
+function transcriptRowText(row, selectionRange) {
+  const lines = [];
+  for (const caption of row.querySelectorAll(captionSelector)) {
+    if (selectionRange && !selectionRange.intersectsNode(caption)) continue;
+    const part = document.createRange();
+    part.selectNodeContents(caption);
+    if (selectionRange) {
+      if (part.compareBoundaryPoints(Range.START_TO_START, selectionRange) < 0)
+        part.setStart(selectionRange.startContainer, selectionRange.startOffset);
+      if (part.compareBoundaryPoints(Range.END_TO_END, selectionRange) > 0)
+        part.setEnd(selectionRange.endContainer, selectionRange.endOffset);
+    }
+    const content = part.cloneContents();
+    for (const br of content.querySelectorAll("br")) br.replaceWith("\n");
+    const text = content.textContent.trim();
+    if (text) lines.push(text);
+  }
+  return lines.join("\n");
+}
+
+function transcriptTimeButton(timestamp) {
+  return `<button class="transcript-time" type="button" aria-label="Play from ${timestamp}" title="Play from ${timestamp}">${timestamp}</button>`;
+}
+
+function passageExcerpt(row) {
+  const text = transcriptRowText(row);
+  if (!text) return null;
+  return { text, seconds: Number(row.dataset.seconds), trigger: row.querySelector(".transcript-time") };
 }
 
 function renderTranscript() {
   if (!currentTranscript) return;
 
   const transcriptList = document.getElementById("transcriptList");
+  hideTranscriptActions();
   transcriptList.innerHTML = "";
 
   const existingBadge = document.getElementById("transcriptSourceBadge");
@@ -1082,10 +997,9 @@ function renderTranscript() {
     const timestamp = `${minutes}:${String(seconds).padStart(2, "0")}`;
 
     div.innerHTML = `
-      <span class="transcript-time">${timestamp}</span>
+      ${transcriptTimeButton(timestamp)}
       <span class="transcript-text">${renderSubtitleInlineMarkup(group.text)}</span>
     `;
-
     div.addEventListener("click", (event) =>
       seekFromTranscriptEntryClick(event, group.start),
     );
@@ -1351,7 +1265,7 @@ function copyTranscript() {
 
 function exportTranscript() {
   const transcriptContent = getDisplayedTranscriptText();
-  const videoUrl = `https://youtube.com/watch?v=${currentVideoId}`;
+  const videoUrl = YTD_SETTINGS.canonicalVideoUrl(currentVideoId);
 
   let exportText = "";
   exportText += `TRANSCRIPT\n`;
@@ -1368,7 +1282,7 @@ function exportTranscript() {
 
   exportText += `TRANSCRIPT:\n\n${transcriptContent}\n`;
   exportText += `\n${"—".repeat(60)}\n`;
-  exportText += `Exported by YouTube Digest\n`;
+  exportText += `Exported by Video Digest\n`;
 
   const filename = `${sanitizeFilename(currentVideoTitle)}-transcript.txt`;
   downloadTextFile(exportText, filename);
@@ -1379,27 +1293,22 @@ function exportTranscript() {
 // ============================================================
 
 function showState(state) {
+  digestState = state;
+  // Saved notes remain available while this video's captions load or fail.
+  const visibleState = activePanelTab === "notes" && currentVideoId ? "results" : state;
   document.getElementById("welcomeState").style.display =
-    state === "welcome" ? "flex" : "none";
+    visibleState === "welcome" ? "flex" : "none";
   document.getElementById("loadingState").style.display =
-    state === "loading" ? "block" : "none";
+    visibleState === "loading" ? "block" : "none";
   document.getElementById("errorState").style.display =
-    state === "error" ? "block" : "none";
-  const uploadEl = document.getElementById("uploadState");
-  if (uploadEl) uploadEl.style.display = "none"; // Upload state removed — always hidden
+    visibleState === "error" ? "block" : "none";
   document.getElementById("resultsState").style.display =
-    state === "results" ? "block" : "none";
-
-  // The tab bar only belongs on the results view. We toggle it HERE, in one
-  // place, so it tracks the view automatically. Previously each caller had to
-  // remember to re-show it after showState("results"), and one path forgot —
-  // which is why the tabs could vanish when re-opening an already-analyzed video.
-  document.getElementById("tabsNav").style.display =
-    state === "results" ? "flex" : "none";
+    visibleState === "results" ? "block" : "none";
+  document.getElementById("tabsNav").style.display = currentVideoId ? "flex" : "none";
   document.getElementById("transcriptModeControl").style.display =
-    state === "results" ? "inline-flex" : "none";
+    visibleState === "results" ? "inline-flex" : "none";
 
-  if (state !== "results") {
+  if (!transcriptTabIsActive()) {
     stopPlaybackTracking();
   }
 }
@@ -1425,7 +1334,7 @@ function showConfigError(configStatus) {
   showState("error");
   document.getElementById("errorTitle").textContent = "API Keys Missing";
   document.getElementById("errorMessage").textContent =
-    `Add your ${missingKeys.join(" and ")} API key${missingKeys.length === 1 ? "" : "s"} in YouTube Digest Settings.`;
+    `Add your ${missingKeys.join(" and ")} API key${missingKeys.length === 1 ? "" : "s"} in Video Digest Settings.`;
   document.getElementById("errorBtn").textContent = "Open Settings";
   errorAction = () => chrome.runtime.sendMessage({ action: "openOptions" });
 }
@@ -1435,13 +1344,17 @@ function showConfigError(configStatus) {
 // ============================================================
 
 function switchTab(tabName) {
-  // Capture the transcript position before another tab reuses the same scroll
-  // area. Scrolling Overview or Notes must not replace this value.
-  if (tabName !== "transcript" && transcriptTabIsActive()) {
+  if (tabName === activePanelTab) return;
+  if (transcriptTabIsActive()) {
     captureCurrentTranscriptScrollTop();
-    dismissSelectionActions(true);
+    window.getSelection()?.removeAllRanges();
+    pendingTranscriptViewState = { videoId: currentVideoId, scrollTop: lastTranscriptScrollTop };
   }
-
+  transcriptScrollObserver?.disconnect();
+  transcriptScrollObserver = null;
+  hideTranscriptActions();
+  if (tabName !== "transcript") closeExplanation();
+  activePanelTab = tabName;
   document.querySelectorAll(".tab").forEach((tab) => {
     tab.classList.toggle("active", tab.dataset.tab === tabName);
   });
@@ -1450,68 +1363,39 @@ function switchTab(tabName) {
     panel.classList.toggle("active", panel.dataset.panel === tabName);
   });
 
-  // Start/stop playback tracking based on which tab is active
-  if (tabName === "transcript") {
-    // Notes always opens at the top, so restore the independent transcript
-    // reading position when the user returns here.
-    requestAnimationFrame(() => {
-      const contentArea = document.getElementById("contentArea");
-      if (!contentArea || !transcriptTabIsActive()) return;
-      lastAutoScrollTime = Date.now();
-      contentArea.scrollTop = lastTranscriptScrollTop;
-    });
+  showState(digestState);
+  if (tabName === "transcript" && digestState === "results") {
     startPlaybackTracking();
+    restorePendingTranscriptViewState(currentVideoId);
   } else {
-    stopPlaybackTracking();
+    document.getElementById("contentArea").scrollTop = 0;
   }
-
-  // Saved notes are stored newest first. Open Notes at the top so the note the
-  // user just created is the first item they see.
-  if (tabName === "notes") {
-    requestAnimationFrame(() => {
-      const contentArea = document.getElementById("contentArea");
-      const notesPanelIsActive = document.querySelector(
-        '.tab-panel[data-panel="notes"].active',
-      );
-      if (contentArea && notesPanelIsActive) contentArea.scrollTop = 0;
-    });
-  }
-
-  // Translate only the visible tab. This prevents hidden surfaces from using
-  // tokens or competing with the batch queue the user is waiting for.
-  if (tabName === "overview") {
-    if (!currentAnalysis && !isAnalysisLoading) {
-      triggerAnalysis();
-    } else if (currentAnalysis && currentTranscriptMode !== "original") {
-      void translateOverviewContent();
-    }
-  } else if (
-    tabName === "notes" &&
-    currentTranscriptMode !== "original"
-  ) {
-    void translateNotesContent();
-  } else if (
-    tabName === "transcript" &&
-    currentTranscriptMode !== "original" &&
-    !transcriptScrollObserver
-  ) {
-    void translateTranscript();
-  }
+  if (tabName === "overview" && !currentAnalysis && digestState === "results") void triggerAnalysis();
+  translateVisibleTab(tabName);
 }
 
-/**
- * Triggers the LLM analysis (lazy-loaded when user clicks Overview or Quotes tab).
- * This saves tokens by not running analysis until needed.
- */
+function translateVisibleTab(tabName) {
+  if (currentTranscriptMode === "original" || !resultTabIsActive(tabName)) return;
+  if (tabName === "overview" && currentAnalysis) void translateOverviewContent();
+  if (tabName === "notes") void translateNotesContent();
+  if (tabName === "transcript") void translateTranscript();
+}
+
 async function triggerAnalysis() {
-  if (!currentTranscriptTimestamped || isAnalysisLoading || currentAnalysis)
-    return;
-
-  isAnalysisLoading = true;
-
-  // Show loading indicators in the Overview tab
+  const videoId = currentVideoId;
+  const generation = digestGeneration;
+  if (!currentTranscriptTimestamped || pendingOverview === generation || currentAnalysis) return;
   const chapterList = document.getElementById("chapterList");
   const quotesList = document.getElementById("quotesList");
+  if (panelConfig && !panelConfig.hasAiKey) {
+    const item = document.createElement("li");
+    item.className = "chapter-item";
+    item.textContent = "Add your DeepSeek API key in Settings to generate chapters and key quotes.";
+    chapterList.replaceChildren(item);
+    quotesList.replaceChildren();
+    return;
+  }
+  pendingOverview = generation;
 
   if (chapterList)
     chapterList.innerHTML =
@@ -1523,6 +1407,7 @@ async function triggerAnalysis() {
   try {
     const analysisResult = await chrome.runtime.sendMessage({
       action: "analyzeTranscript",
+      videoId,
       transcriptText: currentTranscriptTimestamped,
       videoTitle: currentVideoTitle,
       channelName: currentChannelName,
@@ -1530,26 +1415,31 @@ async function triggerAnalysis() {
       videoDuration: currentVideoDuration,
     });
 
-    if (!analysisResult.success) {
-      if (chapterList)
-        chapterList.innerHTML = `<li class="chapter-item" style="color: var(--accent); border: none;">Analysis failed: ${escapeHtml(analysisResult.error || "Unknown error")}</li>`;
-      isAnalysisLoading = false;
-      return;
+    if (generation !== digestGeneration) return;
+    if (!analysisResult?.success) {
+      throw new Error(
+        analysisResult?.message || analysisResult?.error || "Analysis failed.",
+      );
     }
 
     currentAnalysis = analysisResult.analysis;
     renderAnalysisResults(currentAnalysis);
     highlightMomentsOnPage(currentAnalysis.keyMoments);
-
-    // Save to cache now that we have analysis
-    await saveToCache(currentVideoId);
   } catch (error) {
-    console.error("[YouTube Digest Panel] Analysis error:", error);
-    if (chapterList)
-      chapterList.innerHTML = `<li class="chapter-item" style="color: var(--accent); border: none;">Error: ${escapeHtml(error.message)}</li>`;
+    if (generation !== digestGeneration) return;
+    quotesList.replaceChildren();
+    const item = document.createElement("li");
+    item.className = "chapter-item";
+    item.textContent = error.message;
+    const retry = document.createElement("button");
+    retry.className = "enhance-btn";
+    retry.textContent = "Retry overview";
+    retry.addEventListener("click", () => void triggerAnalysis());
+    item.appendChild(retry);
+    chapterList.replaceChildren(item);
+  } finally {
+    if (pendingOverview === generation) pendingOverview = null;
   }
-
-  isAnalysisLoading = false;
 }
 
 // ============================================================
@@ -1557,40 +1447,13 @@ async function triggerAnalysis() {
 // ============================================================
 
 async function seekTo(seconds) {
-  debugLog("[YouTube Digest Panel] seekTo called with:", seconds);
-  if (seconds === undefined || seconds === null) {
-    debugLog("[YouTube Digest Panel] seekTo aborted - no seconds value");
-    return;
-  }
-
-  const payload = {
-    action: "seekTo",
-    seconds: Number(seconds),
-  };
-
+  if (seconds == null || youtubeTabId == null) return;
   try {
-    // Try direct messaging to the stored YouTube tab first (fastest/reliable)
-    if (youtubeTabId) {
-      try {
-        await chrome.tabs.sendMessage(youtubeTabId, payload);
-        debugLog("[YouTube Digest Panel] seekTo direct success");
-        return;
-      } catch (directErr) {
-        debugLog(
-          "[YouTube Digest Panel] Direct seekTo failed, falling back to relay:",
-          directErr.message,
-        );
-      }
-    }
-
-    // Fallback: route through background script
-    const result = await chrome.runtime.sendMessage({
-      action: "relayToContent",
-      payload,
+    await chrome.tabs.sendMessage(youtubeTabId, {
+      action: "seekTo", seconds: Number(seconds), videoId: currentVideoId,
     });
-    debugLog("[YouTube Digest Panel] seekTo relay result:", result);
   } catch (error) {
-    console.error("[YouTube Digest Panel] seekTo error:", error);
+    debugLog("Cannot seek in this video tab:", error.message);
   }
 }
 
@@ -1605,7 +1468,6 @@ function playNote(note) {
   if (note.videoId && note.videoId === currentVideoId) {
     seekTo(note.timestampSeconds);
   } else {
-    // note.timestampedUrl already includes the &t=<seconds>s anchor
     chrome.tabs.create({ url: note.timestampedUrl });
   }
 }
@@ -1614,14 +1476,11 @@ async function highlightMomentsOnPage(moments) {
   if (!moments || !moments.length) return;
 
   try {
-    // Route through background script for reliable message passing
-    await chrome.runtime.sendMessage({
-      action: "relayToContent",
-      payload: {
-        action: "highlightMoments",
-        moments: moments,
-        videoDuration: currentVideoDuration,
-      },
+    await chrome.tabs.sendMessage(youtubeTabId, {
+      action: "highlightMoments",
+      videoId: currentVideoId,
+      moments,
+      videoDuration: currentVideoDuration,
     });
   } catch (error) {
     console.error("Highlight error:", error);
@@ -1674,74 +1533,224 @@ async function copyToClipboardWithFeedback(text, buttonId) {
   }
 }
 
-function downloadTextFile(text, filename) {
-  const blob = new Blob([text], { type: "text/plain" });
+function downloadTextFile(text, filename, type = "text/plain;charset=utf-8") {
+  downloadBlob(new Blob([text], { type }), filename);
+}
+
+function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function sanitizeFilename(str) {
   return (str || "untitled")
-    .replace(/[^\w\s-]/g, "")
+    .replace(/[^\p{L}\p{N}\s_-]/gu, "")
     .replace(/\s+/g, "-")
     .substring(0, 50)
     .toLowerCase();
 }
 
 // ============================================================
-// TEXT SELECTION ACTIONS
+// TRANSCRIPT SELECTION ACTIONS
 // ============================================================
 
-/**
- * Hides actions that belong only to a live transcript selection. Clearing the
- * browser range also prevents the toolbar from returning on another tab.
- */
-function dismissSelectionActions(clearSelection = false) {
-  const tooltip = document.getElementById("explainTooltip");
-  if (tooltip) tooltip.style.display = "none";
-  if (clearSelection) window.getSelection()?.removeAllRanges();
+function selectedTranscriptExcerpt(list, range) {
+  if (range.collapsed || !list.contains(range.startContainer) || !list.contains(range.endContainer)) {
+    return null;
+  }
+
+  const rowFor = (node) => {
+    const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    return element?.closest(".transcript-entry");
+  };
+  const first = rowFor(range.startContainer) || list.firstElementChild;
+  const last = rowFor(range.endContainer) || list.lastElementChild;
+  const paragraphs = [];
+  let firstCaptionRow;
+  for (let row = first; row; row = row.nextElementSibling) {
+    if (range.intersectsNode(row)) {
+      const text = transcriptRowText(row, range);
+      if (text) {
+        if (!firstCaptionRow) firstCaptionRow = row;
+        paragraphs.push(text);
+      }
+    }
+    if (row === last) break;
+  }
+  if (!firstCaptionRow) return null;
+  return {
+    text: paragraphs.join("\n"),
+    seconds: Number(firstCaptionRow.dataset.seconds),
+    // The floating selection action disappears when the editor opens. Return
+    // keyboard focus to the persistent control for the same passage.
+    trigger: firstCaptionRow.querySelector(".transcript-time"),
+  };
 }
 
-/**
- * Sets up text selection handling in the transcript.
- * When the user selects text, shows Explain and Note actions.
- */
+let transcriptActions = null;
+
+function hideTranscriptActions() {
+  transcriptActions?.dismiss();
+}
+
 function setupExplainFeature() {
-  const transcriptList = document.getElementById("transcriptList");
-  if (!transcriptList) return;
-
-  // This setup can run again after a cached transcript render. Abort old
-  // document listeners so one selection creates only one action toolbar.
-  selectionActionsController?.abort();
-  selectionActionsController = new AbortController();
-  const selectionSignal = selectionActionsController.signal;
-
-  // Remove existing tooltip if any
-  const existingTooltip = document.getElementById("explainTooltip");
-  if (existingTooltip) existingTooltip.remove();
-
-  // Create one small toolbar for actions on the selected transcript text.
+  const list = document.getElementById("transcriptList");
+  if (!list || transcriptActions) return;
+  const viewport = document.getElementById("contentArea");
   const tooltip = document.createElement("div");
   tooltip.id = "explainTooltip";
   tooltip.className = "explain-tooltip";
-  tooltip.setAttribute("role", "toolbar");
-  tooltip.setAttribute("aria-label", "Selected transcript actions");
-  tooltip.innerHTML = `
-    <button class="explain-btn" type="button">Explain</button>
-    <button class="selection-note-btn" type="button">Note</button>
-  `;
-  tooltip.style.display = "none";
+  tooltip.setAttribute("role", "group");
+  tooltip.setAttribute("aria-label", "Transcript actions");
+  tooltip.innerHTML = `<button type="button" class="selection-note-btn"><span class="passage-bookmark" aria-hidden="true"></span>Add note</button>
+    <button type="button" class="explain-btn">Explain</button>`;
+  const addNote = tooltip.querySelector(".selection-note-btn");
+  const explain = tooltip.querySelector(".explain-btn");
+  tooltip.hidden = true;
   document.body.appendChild(tooltip);
 
-  let selectedText = "";
-  let selectedTimestamp = 0;
+  let excerpt = null;
+  let activeRow = null;
+  let hoverRow = null;
+  let hoverTimer = null;
+  let dragging = false;
 
-  // Interacting with either action must preserve the transcript selection and
-  // stay isolated from document and row click behavior.
+  function clearTimer() {
+    clearTimeout(hoverTimer);
+    hoverTimer = null;
+  }
+
+  function dismiss() {
+    clearTimer();
+    activeRow?.classList.remove("has-passage-actions");
+    activeRow = null;
+    hoverRow = null;
+    excerpt = null;
+    tooltip.hidden = true;
+  }
+
+  function available() {
+    return activePanelTab === "transcript" && digestState === "results" &&
+      !document.querySelector("dialog[open], #explainModal");
+  }
+
+  function positionToolbar() {
+    const frame = viewport.getBoundingClientRect();
+    const bounds = tooltip.getBoundingClientRect();
+    const gap = 5;
+    let left, top;
+    if (activeRow) {
+      const row = activeRow.getBoundingClientRect();
+      if (row.bottom <= frame.top || row.top >= frame.bottom) return dismiss();
+      // Center on the whitespace between passages, keeping words and times clear.
+      const half = bounds.height / 2;
+      const edge = row.top >= frame.top + half ? row.top : row.bottom;
+      top = edge - half;
+      left = row.right - bounds.width - 5;
+    } else {
+      const selection = window.getSelection();
+      if (!selection.rangeCount || selection.isCollapsed) return dismiss();
+      const range = selection.getRangeAt(0);
+      const edge = range.cloneRange();
+      edge.collapse(selection.focusNode === range.startContainer && selection.focusOffset === range.startOffset);
+      const rect = edge.getBoundingClientRect();
+      const anchor = rect.height ? rect : range.getBoundingClientRect();
+      if (!anchor.height || anchor.bottom <= frame.top || anchor.top >= frame.bottom) return dismiss();
+      left = anchor.left - bounds.width / 2;
+      top = anchor.bottom + gap + bounds.height <= frame.bottom
+        ? anchor.bottom + gap : anchor.top - bounds.height - gap;
+    }
+    tooltip.style.left = Math.max(gap, Math.min(window.innerWidth - bounds.width - gap, left)) + "px";
+    tooltip.style.top = Math.max(frame.top + gap, Math.min(frame.bottom - bounds.height - gap, top)) + "px";
+  }
+
+  function showPassage(row) {
+    if (!available() || !list.contains(row) || hasNonCollapsedTextSelection()) return;
+    dismiss();
+    hoverRow = row;
+    excerpt = passageExcerpt(row);
+    if (!excerpt) return; // A pending translation may make this passage available later.
+    activeRow = row;
+    row.classList.add("has-passage-actions");
+    tooltip.dataset.mode = "passage";
+    addNote.title = "Add this passage to notes";
+    explain.hidden = true;
+    tooltip.hidden = false;
+    positionToolbar();
+  }
+
+  function captureSelection() {
+    const selection = window.getSelection();
+    if (!selection.rangeCount || selection.isCollapsed) {
+      if (!tooltip.hidden && !activeRow) dismiss();
+      return;
+    }
+    if (!available()) return dismiss();
+    const selected = selectedTranscriptExcerpt(list, selection.getRangeAt(0));
+    dismiss();
+    if (!selected) return;
+    excerpt = selected;
+    tooltip.dataset.mode = "selection";
+    addNote.title = "Add the selected text to notes";
+    explain.hidden = false;
+    tooltip.hidden = false;
+    positionToolbar();
+  }
+
+  transcriptActions = {
+    dismiss, showPassage,
+    isReading: () => Boolean(hoverTimer || !tooltip.hidden),
+    refreshTranslation(row) {
+      if (dragging || hoverTimer) return;
+      if (row === hoverRow) showPassage(row);
+      else if (!tooltip.hidden) {
+        if (activeRow) positionToolbar();
+        else captureSelection();
+      }
+    },
+  };
+
+  list.addEventListener("pointermove", (event) => {
+    if (event.pointerType === "touch" || dragging || event.buttons || hasNonCollapsedTextSelection()) return;
+    const row = event.target.closest(".transcript-entry");
+    if (!row || row === hoverRow) return;
+    clearTimer();
+    hoverRow = row;
+    hoverTimer = setTimeout(() => showPassage(row), 350);
+  });
+
+  function leavePassage(event) {
+    if (event.pointerType === "touch" || (!tooltip.hidden && !activeRow)) return;
+    if (tooltip.contains(event.relatedTarget) || activeRow?.contains(event.relatedTarget)) {
+      clearTimer();
+      hoverRow = activeRow;
+      return;
+    }
+    clearTimer();
+    hoverRow = null;
+    // Allow the pointer to cross the narrow gap between the row and the floating control.
+    hoverTimer = setTimeout(dismiss, 180);
+  }
+  list.addEventListener("pointerleave", leavePassage);
+  tooltip.addEventListener("pointerleave", leavePassage);
+  tooltip.addEventListener("pointerenter", () => {
+    clearTimer();
+    hoverRow = activeRow;
+  });
+
+  list.addEventListener("focusin", (event) => {
+    if (!dragging && event.target.matches(".transcript-time")) {
+      showPassage(event.target.closest(".transcript-entry"));
+    }
+  });
+  document.addEventListener("focusin", (event) => {
+    if (!list.contains(event.target) && !tooltip.contains(event.target)) dismiss();
+  });
+
   tooltip.addEventListener("mousedown", (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -1749,125 +1758,72 @@ function setupExplainFeature() {
   tooltip.addEventListener("mouseup", (event) => {
     event.stopPropagation();
   });
-  tooltip.addEventListener("click", (event) => {
-    event.stopPropagation();
+  document.addEventListener("pointerdown", (event) => {
+    dragging = list.contains(event.target);
+    if (!tooltip.contains(event.target)) dismiss();
+  });
+  const finishDrag = () => { dragging = false; };
+  document.addEventListener("pointerup", finishDrag);
+  document.addEventListener("pointercancel", finishDrag);
+  document.addEventListener("mouseup", captureSelection);
+  document.addEventListener("selectionchange", () => {
+    if (!dragging && !tooltip.contains(document.activeElement)) captureSelection();
   });
 
-  // Listen for text selection
-  document.addEventListener(
-    "mouseup",
-    () => {
-      const selection = window.getSelection();
-      const text = selection?.toString().trim() || "";
-      const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-
-      // Both ends must be inside the transcript. The first selected row
-      // supplies the timestamp when the selection spans more than one row.
-      const isInTranscript = Boolean(
-        range &&
-          transcriptList.contains(range.startContainer) &&
-          transcriptList.contains(range.endContainer),
-      );
-
-      // Allow any selection length.
-      if (text.length > 0 && isInTranscript) {
-        selectedText = text;
-        const startElement =
-          range.startContainer.nodeType === 1
-            ? range.startContainer
-            : range.startContainer.parentElement;
-        const selectedRow = startElement?.closest(".transcript-entry");
-        const rowSeconds = Number(selectedRow?.dataset.seconds);
-        selectedTimestamp = Number.isFinite(rowSeconds) ? rowSeconds : 0;
-
-        // Set the final coordinates while the toolbar is still hidden. If it
-        // becomes visible first, Chrome paints it at its default left edge for
-        // one frame before moving it to the selection center.
-        const rect = range.getBoundingClientRect();
-        tooltip.style.top = `${rect.bottom + window.scrollY + 8}px`;
-        tooltip.style.left = `${rect.left + rect.width / 2}px`;
-        tooltip.style.display = "flex";
-      } else {
-        tooltip.style.display = "none";
+  document.addEventListener("keydown", (event) => {
+    if (tooltip.hidden) return;
+    const focused = document.activeElement;
+    const origin = excerpt?.trigger;
+    if (event.key === "Escape") {
+      if (tooltip.contains(focused)) origin?.focus({ preventScroll: true });
+      dismiss();
+    } else if (event.key === "Tab") {
+      if (!event.shiftKey && !tooltip.contains(focused) && (!activeRow || focused === origin)) {
+        event.preventDefault();
+        addNote.focus({ preventScroll: true });
+      } else if ((event.shiftKey && focused === addNote) ||
+                 (!event.shiftKey && focused === (activeRow ? addNote : explain))) {
+        // Continue tabbing in transcript order when leaving the body-level floating control.
+        if (event.shiftKey) event.preventDefault();
+        origin?.focus({ preventScroll: true });
+        if (!event.shiftKey) dismiss();
       }
-    },
-    { signal: selectionSignal },
-  );
+    }
+  });
+  viewport.addEventListener("scroll", () => {
+    if (!tooltip.hidden && (!activeRow || excerpt.trigger.matches(":focus-visible"))) positionToolbar();
+    else dismiss();
+  }, { passive: true });
+  window.addEventListener("resize", () => {
+    if (!tooltip.hidden) positionToolbar();
+  });
 
-  // Hide tooltip when clicking elsewhere
-  document.addEventListener(
-    "mousedown",
-    (event) => {
-      if (!tooltip.contains(event.target)) {
-        tooltip.style.display = "none";
-      }
-    },
-    { signal: selectionSignal },
-  );
+  tooltip.addEventListener("click", async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const button = event.target.closest("button");
+    if (!button || tooltip.hidden || !available()) return;
+    // Read translated passages again in case the translation finished while hovering.
+    const chosen = activeRow ? passageExcerpt(activeRow) : excerpt;
+    dismiss();
+    if (!chosen) return;
+    if (button === addNote) openExcerptNote(chosen);
+    else await showExplanation(chosen.text);
+  });
+}
 
-  // Handle explain button click
-  tooltip
-    .querySelector(".explain-btn")
-    .addEventListener("click", async (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (!selectedText) return;
+let activeExplanationModal = null;
 
-      tooltip.style.display = "none";
-      await showExplanation(selectedText);
-    });
-
-  // Save the exact selected words at the first selected transcript row. This
-  // action does not move playback and does not ask the AI to rewrite the text.
-  tooltip
-    .querySelector(".selection-note-btn")
-    .addEventListener("click", async (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (!selectedText || !currentVideoId) return;
-
-      const button = event.currentTarget;
-      const originalText = button.textContent;
-      button.textContent = "Saving...";
-      button.disabled = true;
-
-      try {
-        const result = await chrome.runtime.sendMessage({
-          action: "saveNote",
-          videoId: currentVideoId,
-          timestamp: selectedTimestamp,
-          videoTitle: currentVideoTitle,
-          channelName: currentChannelName,
-          selectedText,
-        });
-
-        if (!result?.success) {
-          throw new Error(result?.error || "Could not save note");
-        }
-
-        button.textContent = "Saved";
-        loadNotes(currentVideoId);
-        setTimeout(() => {
-          tooltip.style.display = "none";
-          button.textContent = originalText;
-          button.disabled = false;
-        }, 900);
-      } catch (error) {
-        console.error("[YouTube Digest] Save selected note error:", error);
-        button.textContent = "Error";
-        setTimeout(() => {
-          button.textContent = originalText;
-          button.disabled = false;
-        }, 1500);
-      }
-    });
+function closeExplanation(modal = activeExplanationModal) {
+  modal?.remove();
+  if (activeExplanationModal === modal) activeExplanationModal = null;
 }
 
 /**
  * Shows the explanation modal and fetches it from the configured AI provider.
  */
 async function showExplanation(selectedText) {
-  // Create modal
+  closeExplanation();
   const modal = document.createElement("div");
   modal.id = "explainModal";
   modal.className = "explain-modal-overlay";
@@ -1875,7 +1831,7 @@ async function showExplanation(selectedText) {
     <div class="explain-modal">
       <div class="explain-modal-header">
         <div class="explain-modal-title">Explain</div>
-        <button class="explain-modal-close" id="closeExplain">Close</button>
+        <button class="explain-modal-close" id="closeExplain" aria-label="Close explanation">Close</button>
       </div>
       <div class="explain-selected-text">"${escapeHtml(selectedText.substring(0, 200))}${selectedText.length > 200 ? "..." : ""}"</div>
       <div class="explain-modal-content" id="explanationContent">
@@ -1888,14 +1844,18 @@ async function showExplanation(selectedText) {
   `;
 
   document.body.appendChild(modal);
+  activeExplanationModal = modal;
+  const contentDiv = modal.querySelector(".explain-modal-content");
 
-  // Close handlers
-  document
-    .getElementById("closeExplain")
-    .addEventListener("click", () => modal.remove());
+  modal.querySelector(".explain-modal-close").addEventListener("click", () => closeExplanation(modal));
   modal.addEventListener("click", (e) => {
-    if (e.target === modal) modal.remove();
+    if (e.target === modal) closeExplanation(modal);
   });
+
+  if (panelConfig && !panelConfig.hasAiKey) {
+    contentDiv.textContent = "Add your DeepSeek API key in Settings to explain this passage.";
+    return;
+  }
 
   // Get some context around the selection from the transcript
   const transcriptContext = getTranscriptContext(selectedText);
@@ -1909,14 +1869,14 @@ async function showExplanation(selectedText) {
       videoTitle: currentVideoTitle,
     });
 
-    const contentDiv = document.getElementById("explanationContent");
+    if (!modal.isConnected) return;
     if (result.success) {
       contentDiv.innerHTML = `<div class="explain-text">${escapeHtml(result.explanation).replace(/\n\n/g, "</p><p>").replace(/\n/g, "<br>")}</div>`;
     } else {
       contentDiv.innerHTML = `<div class="explain-error">Failed to get explanation: ${escapeHtml(result.error)}</div>`;
     }
   } catch (error) {
-    const contentDiv = document.getElementById("explanationContent");
+    if (!modal.isConnected) return;
     contentDiv.innerHTML = `<div class="explain-error">Error: ${escapeHtml(error.message)}</div>`;
   }
 }
@@ -1941,132 +1901,27 @@ function getTranscriptContext(selectedText) {
 // CACHING
 // ============================================================
 
-/**
- * Saves the current digest results to persistent local storage.
- * Results survive browser restarts — reopening the same video loads from cache
- * without consuming API tokens or Supadata calls.
- * Cache expires after 30 days. Oldest entries evicted when > 20 videos cached.
- */
-async function saveToCache(videoId) {
-  if (!videoId || !currentTranscript) return;
-
-  try {
-    // Persist semantic-segment translations for this video.
-    const paragraphCacheForVideo = {};
-    for (const [key, value] of transcriptParagraphCache.entries()) {
-      if (key.startsWith(`${videoId}:`)) {
-        paragraphCacheForVideo[key] = value;
-      }
-    }
-    const interfaceCacheForVideo = {};
-    for (const [key, value] of interfaceTranslationCache.entries()) {
-      if (key.startsWith(`${videoId}:`)) {
-        interfaceCacheForVideo[key] = value;
-      }
-    }
-
-    const cacheData = {
-      analysis: currentAnalysis, // May be null if not yet analyzed
-      transcript: currentTranscript,
-      transcriptText: currentTranscriptText,
-      transcriptTimestamped: currentTranscriptTimestamped,
-      transcriptLanguage: currentTranscriptLanguage,
-      videoTitle: currentVideoTitle,
-      channelName: currentChannelName,
-      paragraphCache: paragraphCacheForVideo,
-      interfaceCache: interfaceCacheForVideo,
-      timestamp: Date.now(),
-    };
-
-    await chrome.storage.local.set({ [`digest_${videoId}`]: cacheData });
-    debugLog(
-      "Saved to cache:",
-      videoId,
-      currentAnalysis ? "(with analysis)" : "(transcript only)",
-    );
-
-    // Evict old entries if we have more than 20 videos cached
-    await evictOldCacheEntries(20);
-  } catch (error) {
-    console.error("Cache save error:", error);
-  }
-}
-
-/**
- * Keeps the cache from growing unbounded.
- * Removes the oldest entries when we exceed maxEntries videos.
- *
- * @param {number} maxEntries - Maximum number of cached videos to keep
- */
-async function evictOldCacheEntries(maxEntries) {
-  try {
-    const allData = await chrome.storage.local.get(null);
-    let digestKeys = Object.keys(allData).filter((k) =>
-      k.startsWith("digest_"),
-    );
-    const THIRTY_DAYS = 30 * 24 * 60 * 60 * 1000;
-    const expired = digestKeys.filter((key) => {
-      const timestamp = Number(allData[key]?.timestamp) || 0;
-      return Date.now() - timestamp > THIRTY_DAYS;
-    });
-    if (expired.length) {
-      await chrome.storage.local.remove(expired);
-      const expiredSet = new Set(expired);
-      digestKeys = digestKeys.filter((key) => !expiredSet.has(key));
-    }
-
-    if (digestKeys.length <= maxEntries) return;
-
-    // Sort by timestamp (oldest first) and remove excess
-    const sorted = digestKeys
-      .map((k) => ({ key: k, ts: allData[k]?.timestamp || 0 }))
-      .sort((a, b) => a.ts - b.ts);
-
-    const toRemove = sorted
-      .slice(0, sorted.length - maxEntries)
-      .map((e) => e.key);
-    if (toRemove.length > 0) {
-      await chrome.storage.local.remove(toRemove);
-      debugLog(`[YouTube Digest] Evicted ${toRemove.length} old cache entries`);
-    }
-  } catch (error) {
-    console.error("Cache eviction error:", error);
-  }
-}
-
-/**
- * Loads digest results from persistent local storage.
- * Returns null if not cached or expired (30-day expiry).
- */
-async function loadFromCache(videoId) {
-  if (!videoId) return null;
-
-  try {
-    const result = await chrome.storage.local.get(`digest_${videoId}`);
-    const cached = result[`digest_${videoId}`];
-
-    if (!cached) return null;
-
-    // Cache expires after 30 days
-    const THIRTY_DAYS = 30 * 24 * 60 * 60 * 1000;
-    if (Date.now() - cached.timestamp > THIRTY_DAYS) {
-      await chrome.storage.local.remove(`digest_${videoId}`);
-      return null;
-    }
-
-    return cached;
-  } catch (error) {
-    console.error("Cache load error:", error);
-    return null;
-  }
-}
-
-/**
- * Updates the cache after enhance or translation operations.
- */
+// The worker already owns the transcript and overview. Merge only completed
+// translations into the existing digest, respecting eviction or a manual clear.
 async function updateCache() {
-  if (currentVideoId) {
-    await saveToCache(currentVideoId);
+  const videoId = currentVideoId;
+  if (!videoId || !currentTranscript) return;
+  const paragraphCache = Object.fromEntries(
+    [...transcriptParagraphCache].filter(([key]) => key.startsWith(`${videoId}:`)),
+  );
+  const interfaceCache = Object.fromEntries(
+    [...interfaceTranslationCache].filter(([key]) => key.startsWith(`${videoId}:zh:overview:`)),
+  );
+  try {
+    await YTD_DIGEST_CACHE.update(videoId, (entry) => ({
+      ...entry,
+      paragraphCache: { ...entry.paragraphCache, ...paragraphCache },
+      interfaceCache: { ...Object.fromEntries(Object.entries(entry.interfaceCache || {})
+        .filter(([key]) => key.startsWith(`${videoId}:zh:overview:`))), ...interfaceCache },
+      timestamp: Date.now(),
+    }));
+  } catch (error) {
+    console.error("Translation cache save error:", error);
   }
 }
 
@@ -2074,146 +1929,321 @@ async function updateCache() {
 // NOTES
 // ============================================================
 
-/**
- * Loads and renders notes from storage.
- * @param {string|null} videoId - Filter by video ID, or null for all notes
- */
-async function loadNotes(videoId) {
-  try {
-    const result = await chrome.runtime.sendMessage({
-      action: "getNotes",
-      videoId: videoId,
-    });
+let savedNotes = [];
+let allNotesScope = false;
+let selectedNoteTopic = null;
+let noteEditorSession = null;
+let noteTopicInput = null;
+let notesReadGeneration = 0;
 
-    if (result.success) {
-      currentNotes = result.notes || [];
-      currentNotesFilterVideoId = videoId;
-      renderNotes(result.notes, videoId);
-    }
+async function loadNotes() {
+  const generation = ++notesReadGeneration;
+  try {
+    const result = await chrome.runtime.sendMessage({ action: "getNotes" });
+    if (generation !== notesReadGeneration) return;
+    if (!result?.success) throw new Error(result?.error || "Could not read saved notes.");
+    savedNotes = result.notes;
+    renderNotes();
   } catch (error) {
-    console.error("[YouTube Digest Panel] Load notes error:", error);
+    if (generation === notesReadGeneration) {
+      document.getElementById("notesStatus").textContent = error.message;
+    }
   }
 }
 
-/**
- * Renders the notes list in the Notes tab.
- */
-function renderNotes(notes, filteredVideoId) {
-  const notesList = document.getElementById("notesList");
-  const notesIntro = document.getElementById("notesIntro");
+function notesInView() {
+  if (!allNotesScope) return savedNotes.filter((note) => note.videoId === currentVideoId);
+  if (selectedNoteTopic === null) return savedNotes;
+  return savedNotes.filter((note) => YTD_NOTE_EXPORT.topicKey(note.topic) === selectedNoteTopic);
+}
 
+let exportingNotes = false;
+async function exportNotes() {
+  const notes = notesInView();
+  if (!allNotesScope || !notes.length || exportingNotes) return;
+  const topic = selectedNoteTopic === null ? null : (notes[0].topic || "");
+  const button = document.getElementById("exportNotesBtn");
+  const status = document.getElementById("notesStatus");
+  exportingNotes = true;
+  button.disabled = true;
+  try {
+    status.textContent = notes.some(note => note.hasScreenshot) ? "Preparing screenshots…" : "";
+    await YTD_NOTE_EXPORT.download(notes, { topic, readScreenshot });
+    status.textContent = "";
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    exportingNotes = false;
+    button.disabled = !allNotesScope || !notesInView().length;
+  }
+}
+
+async function readScreenshot(noteId) {
+  const result = await chrome.runtime.sendMessage({ action: "getNoteScreenshot", noteId });
+  if (!result?.success || !result.dataUrl?.startsWith("data:image/jpeg;base64,")) {
+    throw new Error(result?.error || "Could not read the saved screenshot.");
+  }
+  return result.dataUrl;
+}
+
+function renderNotes() {
+  const notesList = document.getElementById("notesList");
   if (!notesList) return;
 
-  notesList.innerHTML = "";
-
-  if (!notes || notes.length === 0) {
-    notesIntro.style.display = "block";
-    notesIntro.textContent = filteredVideoId
-      ? "No notes for this video yet. Hover over the video and click Note to save."
-      : "No notes saved yet. Hover over a video and click Note to save.";
-    return;
+  const topics = new Map();
+  for (const note of savedNotes) {
+    const key = YTD_NOTE_EXPORT.topicKey(note.topic);
+    if (!topics.has(key)) topics.set(key, note.topic || "Unfiled");
   }
-
-  notesIntro.style.display = "none";
-
-  notes.forEach((note, index) => {
-    const translationId = getNoteTranslationId(note, index);
-    const noteEl = document.createElement("div");
-    noteEl.className = "note-item";
-    noteEl.innerHTML = `
-      <div class="note-header">
-        <span class="note-timestamp" data-url="${escapeHtml(note.timestampedUrl)}" data-seconds="${Number(note.timestampSeconds) || 0}">${escapeHtml(note.timestamp)}</span>
-        ${!filteredVideoId ? `<span class="note-video-title">${escapeHtml(note.videoTitle)}</span>` : ""}
-      </div>
-      <div class="note-text">${renderLocalizedContent(note.text, "notes", translationId)}</div>
-      <div class="note-actions">
-        <button class="note-action-btn note-copy-text">Copy text</button>
-        <button class="note-action-btn note-copy-link" data-url="${escapeHtml(note.timestampedUrl)}">Copy timestamp</button>
-        <button class="note-action-btn note-play" data-seconds="${Number(note.timestampSeconds) || 0}">Play</button>
-        <button class="note-delete" data-id="${escapeHtml(note.id)}" type="button" aria-label="Delete note" title="Delete note">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M3 6h18"></path>
-            <path d="M8 6V4h8v2"></path>
-            <path d="m19 6-1 14H6L5 6"></path>
-            <path d="M10 11v5"></path>
-            <path d="M14 11v5"></path>
-          </svg>
-        </button>
-      </div>
-    `;
-
-    // Timestamp click - play from this point (in this tab or a new one)
-    noteEl.querySelector(".note-timestamp").addEventListener("click", () => {
-      playNote(note);
-    });
-
-    // Delete button
-    noteEl
-      .querySelector(".note-delete")
-      .addEventListener("click", async (e) => {
-        e.stopPropagation();
-        await deleteNote(note.id);
-        loadNotes(filteredVideoId);
-      });
-
-    // Copy text button — copies just the note's text
-    noteEl
-      .querySelector(".note-copy-text")
-      .addEventListener("click", async () => {
-        try {
-          await navigator.clipboard.writeText(
-            getLocalizedPlainText(note.text, "notes", translationId),
-          );
-          const btn = noteEl.querySelector(".note-copy-text");
-          btn.textContent = "Copied";
-          setTimeout(() => {
-            btn.textContent = "Copy text";
-          }, 2000);
-        } catch (err) {
-          console.error("Copy failed:", err);
-        }
-      });
-
-    // Copy timestamp button — copies the timestamped YouTube link
-    noteEl
-      .querySelector(".note-copy-link")
-      .addEventListener("click", async () => {
-        try {
-          await navigator.clipboard.writeText(note.timestampedUrl);
-          const btn = noteEl.querySelector(".note-copy-link");
-          btn.textContent = "Copied";
-          setTimeout(() => {
-            btn.textContent = "Copy timestamp";
-          }, 2000);
-        } catch (err) {
-          console.error("Copy failed:", err);
-        }
-      });
-
-    // Play button (in this tab if it's the current video, else a new tab)
-    noteEl.querySelector(".note-play").addEventListener("click", () => {
-      playNote(note);
-    });
-
-    notesList.appendChild(noteEl);
+  const orderedTopics = [...topics].sort(([a], [b]) => {
+    if (!a) return 1;
+    if (!b) return -1;
+    return a.localeCompare(b);
   });
 
-  if (currentTranscriptMode !== "original" && resultTabIsActive("notes")) {
-    void translateNotesContent();
+  const suggestions = document.getElementById("noteTopicSuggestions");
+  const topicSelect = document.getElementById("notesTopicFilter");
+  topicSelect.replaceChildren(new Option("All topics", "null"));
+  suggestions.replaceChildren();
+  // Keep an emptied selection until the user chooses another topic. Moving the
+  // last note out of a topic should never silently switch export to all notes.
+  if (selectedNoteTopic !== null && !topics.has(selectedNoteTopic)) {
+    orderedTopics.push([selectedNoteTopic, selectedNoteTopic || "Unfiled"]);
+  }
+  for (const [key, name] of orderedTopics) {
+    topicSelect.add(new Option(name, JSON.stringify(key)));
+    if (key && topics.has(key)) suggestions.append(new Option(name, name));
+  }
+  topicSelect.value = JSON.stringify(selectedNoteTopic);
+
+  const notes = notesInView();
+  document.getElementById("notesTools").hidden = !allNotesScope;
+  const exportButton = document.getElementById("exportNotesBtn");
+  exportButton.disabled = exportingNotes || !notes.length || !allNotesScope;
+  exportButton.textContent = notes.some(note => note.hasScreenshot) ? "Export .zip" : "Export .md";
+  if (!exportingNotes) document.getElementById("notesStatus").textContent = "";
+  const notesIntro = document.getElementById("notesIntro");
+  const viewingUnfiled = allNotesScope && selectedNoteTopic === "";
+  notesIntro.hidden = notes.length > 0 && !viewingUnfiled;
+  if (!notes.length) {
+    notesIntro.textContent = allNotesScope && selectedNoteTopic !== null
+      ? "No notes in this topic."
+      : "Press N in the player to add a note or save a video frame.";
+  } else if (viewingUnfiled) {
+    notesIntro.textContent = "To file an excerpt, open Edit note and choose a topic.";
+  }
+
+  notesList.replaceChildren();
+  if (allNotesScope && selectedNoteTopic === null) {
+    for (const [key, name] of orderedTopics) {
+      const heading = document.createElement("h3");
+      heading.className = "note-topic-heading";
+      heading.textContent = name;
+      notesList.append(heading);
+      for (const note of notes.filter((item) => YTD_NOTE_EXPORT.topicKey(item.topic) === key)) {
+        notesList.append(renderNoteCard(note));
+      }
+    }
+  } else {
+    for (const note of notes) notesList.append(renderNoteCard(note));
+  }
+  if (resultTabIsActive("notes")) void translateNotesContent();
+}
+
+function renderNoteCard(note) {
+  const card = document.createElement("article");
+  const excerpt = note.text || note.rawText || "";
+  const translationId = getNoteTranslationId(note);
+  card.className = "note-item";
+  card.dataset.translationId = translationId;
+  card.innerHTML = `
+    <div class="note-header">
+      <button class="note-timestamp" type="button" title="Play from this timestamp">${escapeHtml(note.timestamp)}</button>
+      <span class="note-video-title">${escapeHtml(note.videoTitle)}</span>
+    </div>
+    ${!allNotesScope && note.topic ? `<p class="note-topic">${escapeHtml(note.topic)}</p>` : ""}
+    ${note.annotation ? `<p class="note-annotation">${escapeHtml(note.annotation)}</p>` : ""}
+    ${excerpt ? `<blockquote class="note-text">${renderLocalizedContent(excerpt, "notes", translationId)}</blockquote>` : ""}
+    ${note.hasScreenshot ? `<details class="note-screenshot"><summary>View screenshot</summary><div class="screenshot-view"></div></details>` : ""}
+    <div class="note-actions">
+      <button class="note-action-btn note-edit" type="button">Edit note</button>
+      <button class="note-action-btn note-copy-text" type="button">Copy text</button>
+      <button class="note-action-btn note-copy-link" type="button">Copy timestamp</button>
+      <button class="note-delete" type="button" aria-label="Delete note" title="Delete note">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6M10 11v5m4-5v5"></path>
+        </svg>
+      </button>
+    </div>
+  `;
+  card.querySelector(".note-timestamp").addEventListener("click", () => playNote(note));
+  if (note.hasScreenshot) setupScreenshotViewer(card.querySelector(".note-screenshot"), note);
+  card.querySelector(".note-edit").addEventListener("click", (event) => openNoteEditor(note, event.currentTarget));
+  card.querySelector(".note-delete").addEventListener("click", async () => {
+    try {
+      const result = await chrome.runtime.sendMessage({ action: "deleteNote", noteId: note.id });
+      if (!result?.success) throw new Error(result?.error || "Could not delete note.");
+    } catch (error) {
+      document.getElementById("notesStatus").textContent = error.message;
+    }
+  });
+
+  for (const [selector, readText] of [
+    [".note-copy-text", () => [note.annotation, getLocalizedPlainText(excerpt, "notes", translationId)].filter(Boolean).join("\n\n")],
+    [".note-copy-link", () => note.timestampedUrl],
+  ]) {
+    const btn = card.querySelector(selector);
+    if (!readText()) {
+      btn.hidden = true;
+      continue;
+    }
+    const label = btn.textContent;
+    btn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(readText());
+        btn.textContent = "Copied!";
+        setTimeout(() => { btn.textContent = label; }, 1500);
+      } catch (error) {
+        document.getElementById("notesStatus").textContent = error.message;
+      }
+    });
+  }
+  return card;
+}
+
+function setupScreenshotViewer(details, note) {
+  const view = details.querySelector(".screenshot-view");
+  let loading = false;
+  details.addEventListener("toggle", async () => {
+    if (!details.open || loading || view.childElementCount) return;
+    loading = true;
+    view.textContent = "Loading screenshot…";
+    try {
+      const url = await readScreenshot(note.id);
+      const image = document.createElement("img");
+      image.alt = `Video frame at ${note.timestamp} in ${note.videoTitle}`;
+      image.src = url;
+      const zoom = document.createElement("button");
+      zoom.type = "button";
+      zoom.className = "screenshot-zoom";
+      zoom.setAttribute("aria-label", "Full-size screenshot");
+      zoom.setAttribute("aria-pressed", "false");
+      zoom.addEventListener("click", () => {
+        zoom.setAttribute("aria-pressed", String(zoom.classList.toggle("full-size")));
+      });
+      zoom.append(image);
+      view.replaceChildren(zoom);
+    } catch (error) {
+      view.textContent = error.message;
+    } finally {
+      loading = false;
+    }
+  });
+
+}
+
+function openNoteEditor(note, trigger, capture = null) {
+  const dialog = document.getElementById("noteEditor");
+  if (dialog.open) return null;
+  const session = { note, trigger, capture };
+  noteEditorSession = session;
+  document.getElementById("noteEditorHeading").textContent = capture ? "Add note" : "Edit note";
+  document.getElementById("cancelNoteEdit").textContent = capture ? "Close" : "Cancel";
+  document.getElementById("noteEditorQuote").textContent = note.text || note.rawText || "";
+  document.getElementById("noteEditorSource").textContent = [note.videoTitle, note.timestamp].filter(Boolean).join(" · ");
+  const topic = document.getElementById("noteTopic");
+  const thoughts = document.getElementById("noteAnnotation");
+  noteTopicInput ??= new NoteTopicInput(topic, document.getElementById("noteTopicOrigin"));
+  noteTopicInput.reset(note);
+  thoughts.value = note.annotation || "";
+  topic.readOnly = thoughts.readOnly = false;
+  document.getElementById("noteEditorStatus").textContent = capture ? "Saving excerpt…" : "";
+  const saveButton = document.getElementById("saveNoteEdit");
+  saveButton.textContent = "Save changes";
+  saveButton.disabled = Boolean(capture);
+  dialog.showModal();
+  thoughts.focus();
+  return session;
+}
+
+async function captureExcerpt(session) {
+  const result = await chrome.runtime.sendMessage(session.capture);
+  if (!result?.success || !result.note) {
+    throw new Error(result?.message || result?.error || "Could not save the excerpt. Try again.");
+  }
+  session.note = result.note;
+  session.capture = null;
+  if (session === noteEditorSession) {
+    const stored = savedNotes.find(item => item.id === session.note.id);
+    if (stored?.topicSource === "auto") session.note = { ...session.note, topic: stored.topic, topicSource: "auto" };
+    noteTopicInput.apply(session.note);
   }
 }
 
-/**
- * Deletes a note by ID.
- */
-async function deleteNote(noteId) {
+async function openExcerptNote({ text, seconds, trigger }) {
+  const excerpt = text?.trim();
+  if (!currentVideoId || !excerpt || !Number.isFinite(seconds)) return;
+  const timestamp = Math.max(0, Math.floor(seconds));
+  const note = {
+    text: excerpt, videoTitle: currentVideoTitle,
+    timestamp: Math.floor(timestamp / 60) + ":" + String(timestamp % 60).padStart(2, "0"),
+  };
+  const session = openNoteEditor(note, trigger, {
+    action: "saveNote", captureId: crypto.randomUUID(), videoId: currentVideoId,
+    videoTitle: currentVideoTitle, channelName: currentChannelName, timestamp, quoteText: excerpt,
+  });
+  if (!session) return;
+  if (youtubeTabId !== null) {
+    chrome.tabs.sendMessage(youtubeTabId, {
+      action: "pauseForNote", videoId: session.capture.videoId,
+    }, { frameId: 0 }).catch(error => debugLog("Cannot pause this video:", error.message));
+  }
+  const status = document.getElementById("noteEditorStatus");
+  const saveButton = document.getElementById("saveNoteEdit");
   try {
-    await chrome.runtime.sendMessage({
-      action: "deleteNote",
-      noteId: noteId,
-    });
+    await captureExcerpt(session);
+    if (noteEditorSession === session) status.textContent = "Excerpt saved";
   } catch (error) {
-    console.error("[YouTube Digest Panel] Delete note error:", error);
+    if (noteEditorSession === session) {
+      status.textContent = error.message;
+      saveButton.textContent = "Retry save";
+    }
+  } finally {
+    if (noteEditorSession === session) saveButton.disabled = false;
+  }
+}
+
+async function submitNoteEdit(event) {
+  event.preventDefault();
+  const session = noteEditorSession;
+  const saveButton = document.getElementById("saveNoteEdit");
+  if (!session || saveButton.disabled) return;
+  saveButton.disabled = true;
+  const dialog = document.getElementById("noteEditor");
+  const topicField = document.getElementById("noteTopic");
+  const thoughtsField = document.getElementById("noteAnnotation");
+  try {
+    if (session.capture) await captureExcerpt(session);
+    if (noteEditorSession !== session || !dialog.open) return;
+    const note = session.note;
+    const topic = topicField.value;
+    const annotation = thoughtsField.value;
+    const previous = { annotation: note.annotation || "", topic: note.topic || "" };
+    if (noteTopicInput.edited || annotation !== previous.annotation) {
+      topicField.readOnly = thoughtsField.readOnly = true;
+      const result = await chrome.runtime.sendMessage({
+        action: "updateNote", noteId: note.id, topic, annotation, previous, topicEdited: noteTopicInput.edited,
+      });
+      if (!result?.success) throw new Error(result?.error || "Could not save changes.");
+    }
+    if (noteEditorSession === session && dialog.open) dialog.close();
+  } catch (error) {
+    if (noteEditorSession === session) document.getElementById("noteEditorStatus").textContent = error.message;
+  } finally {
+    if (noteEditorSession === session) {
+      topicField.readOnly = thoughtsField.readOnly = false;
+      saveButton.disabled = false;
+    }
   }
 }
 
@@ -2230,7 +2260,7 @@ async function deleteNote(noteId) {
  * to the matching transcript entry.
  */
 function startPlaybackTracking() {
-  if (!currentTranscript || !currentTranscript.length) return;
+  if (!transcriptTabIsActive() || !currentTranscript?.length) return;
 
   // Don't restart if already tracking (preserves user's auto-scroll state)
   if (autoScrollInterval) return;
@@ -2277,15 +2307,11 @@ function stopPlaybackTracking() {
  */
 async function playbackTrackingTick() {
   try {
-    const result = await chrome.runtime.sendMessage({
-      action: "relayToContent",
-      payload: { action: "getCurrentTime" },
+    const generation = digestGeneration;
+    const response = await chrome.tabs.sendMessage(youtubeTabId, {
+      action: "getCurrentTime", videoId: currentVideoId,
     });
-
-    if (!result.success || !result.response) return;
-
-    const currentTime = result.response.currentTime || 0;
-    highlightActiveEntry(currentTime);
+    if (response && generation === digestGeneration) highlightActiveEntry(response.currentTime || 0);
   } catch (error) {
     // Silently ignore — YouTube tab might be closed or navigated away
   }
@@ -2346,7 +2372,8 @@ function highlightActiveEntry(currentSeconds) {
   activeEntry.classList.add("active-playback");
 
   // Only scroll if auto-scroll is enabled
-  if (autoScrollEnabled) {
+  if (autoScrollEnabled && !transcriptActions?.isReading() &&
+      !hasNonCollapsedTextSelection() && !document.querySelector("dialog[open], #explainModal")) {
     lastAutoScrollTime = Date.now();
     activeEntry.scrollIntoView({ behavior: "smooth", block: "center" });
   }
@@ -2379,6 +2406,20 @@ function getTranscriptViewStateStorage() {
   return chrome.storage.session || chrome.storage.local;
 }
 
+// All side panels share each legacy per-video preference map. Serialize its
+// read and write so two videos opened in different windows retain both entries.
+function saveRecentVideoState(storage, key, videoId, value, limit) {
+  const write = async () => {
+    const result = await storage.get(key);
+    const states = { ...result?.[key], [videoId]: { ...value, updatedAt: Date.now() } };
+    const recent = Object.fromEntries(Object.entries(states)
+      .sort(([, a], [, b]) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, limit));
+    await storage.set({ [key]: recent });
+  };
+  const locks = globalThis.navigator?.locks;
+  return locks ? locks.request(key, write) : write();
+}
+
 /**
  * Reads one video's last visible transcript position.
  */
@@ -2393,7 +2434,7 @@ async function loadTranscriptViewState(videoId) {
     if (!Number.isFinite(scrollTop) || scrollTop < 0) return null;
     return { videoId, scrollTop };
   } catch (error) {
-    console.error("[YouTube Digest] Reading position load error:", error);
+    debugLog("Reading position load error", error);
     return null;
   }
 }
@@ -2405,19 +2446,10 @@ async function loadTranscriptViewState(videoId) {
 async function saveTranscriptViewState(videoId, scrollTop) {
   if (!videoId || !Number.isFinite(scrollTop) || scrollTop < 0) return;
   try {
-    const storage = getTranscriptViewStateStorage();
-    const result = await storage.get(TRANSCRIPT_VIEW_STATE_KEY);
-    const states = result?.[TRANSCRIPT_VIEW_STATE_KEY] || {};
-    states[videoId] = { scrollTop, updatedAt: Date.now() };
-
-    const recentStates = Object.fromEntries(
-      Object.entries(states)
-        .sort(([, a], [, b]) => (b.updatedAt || 0) - (a.updatedAt || 0))
-        .slice(0, 20),
-    );
-    await storage.set({ [TRANSCRIPT_VIEW_STATE_KEY]: recentStates });
+    await saveRecentVideoState(getTranscriptViewStateStorage(), TRANSCRIPT_VIEW_STATE_KEY,
+      videoId, { scrollTop }, 20);
   } catch (error) {
-    console.error("[YouTube Digest] Reading position save error:", error);
+    debugLog("Reading position save error", error);
   }
 }
 
@@ -2449,9 +2481,9 @@ function scheduleTranscriptViewStateSave() {
  * Saves immediately before the panel closes.
  */
 function saveCurrentTranscriptViewState() {
-  clearTimeout(transcriptViewStateSaveTimer);
   const contentArea = document.getElementById("contentArea");
   if (!currentVideoId || !contentArea) return Promise.resolve();
+  clearTimeout(transcriptViewStateSaveTimer);
   if (transcriptTabIsActive()) captureCurrentTranscriptScrollTop();
   return saveTranscriptViewState(currentVideoId, lastTranscriptScrollTop);
 }
@@ -2464,11 +2496,8 @@ function transcriptTabIsActive() {
 }
 
 function resultTabIsActive(tabName) {
-  return Boolean(
-    document.querySelector(
-      `.tab-panel[data-panel="${CSS.escape(tabName)}"].active`,
-    ),
-  );
+  return !document.hidden && tabName === activePanelTab &&
+    (digestState === "results" || (tabName === "notes" && Boolean(currentVideoId)));
 }
 
 /**
@@ -2485,18 +2514,13 @@ function captureCurrentTranscriptScrollTop() {
  */
 function restorePendingTranscriptViewState(videoId) {
   const state = pendingTranscriptViewState;
-  pendingTranscriptViewState = null;
+  if (!state || state.videoId !== videoId) return;
   const contentArea = document.getElementById("contentArea");
-  if (!state || state.videoId !== videoId) {
-    contentArea?.classList.remove("restoring-transcript-view");
-    return;
-  }
 
   requestAnimationFrame(() => {
-    if (currentVideoId !== videoId || !contentArea) {
-      contentArea?.classList.remove("restoring-transcript-view");
-      return;
-    }
+    if (currentVideoId !== videoId || pendingTranscriptViewState !== state ||
+        !transcriptTabIsActive() || !contentArea) return;
+    pendingTranscriptViewState = null;
 
     isRestoringTranscriptView = true;
     lastAutoScrollTime = Date.now();
@@ -2504,7 +2528,6 @@ function restorePendingTranscriptViewState(videoId) {
     contentArea.scrollTop = state.scrollTop;
     lastTranscriptScrollTop = state.scrollTop;
     document.getElementById("followPlaybackBtn").style.display = "block";
-    contentArea.classList.remove("restoring-transcript-view");
     requestAnimationFrame(() => {
       isRestoringTranscriptView = false;
     });
@@ -2516,36 +2539,19 @@ function restorePendingTranscriptViewState(videoId) {
 // ============================================================
 
 async function loadDisplayLanguageMode(videoId) {
-  if (!videoId) {
-    setTranscriptModeButtons("original");
-    return "original";
-  }
+  if (!videoId) return "original";
   try {
     const stored = await chrome.storage.local.get(DISPLAY_LANGUAGE_MODE_KEY);
     const mode = stored?.[DISPLAY_LANGUAGE_MODE_KEY]?.[videoId]?.mode;
-    currentTranscriptMode = DISPLAY_LANGUAGE_MODES.has(mode)
-      ? mode
-      : "original";
+    return DISPLAY_LANGUAGE_MODES.has(mode) ? mode : "original";
   } catch (error) {
-    currentTranscriptMode = "original";
+    return "original";
   }
-  setTranscriptModeButtons(currentTranscriptMode);
-  return currentTranscriptMode;
 }
 
 async function saveDisplayLanguageMode(videoId, mode) {
   if (!videoId || !DISPLAY_LANGUAGE_MODES.has(mode)) return;
-  const stored = await chrome.storage.local.get(DISPLAY_LANGUAGE_MODE_KEY);
-  const modes = stored?.[DISPLAY_LANGUAGE_MODE_KEY] || {};
-  modes[videoId] = { mode, updatedAt: Date.now() };
-  const recentModes = Object.fromEntries(
-    Object.entries(modes)
-      .sort(([, a], [, b]) => (b.updatedAt || 0) - (a.updatedAt || 0))
-      .slice(0, 50),
-  );
-  await chrome.storage.local.set({
-    [DISPLAY_LANGUAGE_MODE_KEY]: recentModes,
-  });
+  await saveRecentVideoState(chrome.storage.local, DISPLAY_LANGUAGE_MODE_KEY, videoId, { mode }, 50);
 }
 
 function getActiveTranscriptSegments() {
@@ -2566,40 +2572,24 @@ function setTranscriptModeButtons(mode) {
 
 async function handleDisplayLanguageModeChange(mode) {
   if (!DISPLAY_LANGUAGE_MODES.has(mode)) return;
-  if (mode === currentTranscriptMode) return;
+  if (mode === currentTranscriptMode && !pendingVideoPreferences?.restoreMode) return;
+  if (pendingVideoPreferences) pendingVideoPreferences.restoreMode = false;
 
+  hideTranscriptActions();
   currentTranscriptMode = mode;
-  await saveDisplayLanguageMode(currentVideoId, mode);
+  void saveDisplayLanguageMode(currentVideoId, mode).catch(error => debugLog("Display preference save failed", error));
   if (mode !== "original") interfaceTranslationFailures.clear();
   translationGeneration += 1;
-  translationWorkCount = 0;
-  setTranslatingSpinner(false);
+  interfaceTranslationInFlight = new Set();
   if (transcriptScrollObserver) transcriptScrollObserver.disconnect();
   transcriptScrollObserver = null;
   setTranscriptModeButtons(mode);
-  const activeTabName =
-    document.querySelector(".tab.active")?.dataset.tab || "transcript";
+  document.getElementById("transcriptModeNotice").textContent = "";
 
-  if (mode === "original") {
-    renderTranscript();
-    if (currentAnalysis) renderAnalysisResults(currentAnalysis);
-    if (currentNotes.length) renderNotes(currentNotes, currentNotesFilterVideoId);
-    return;
-  }
-
-  if (currentAnalysis) {
-    renderAnalysisResults(currentAnalysis);
-  }
-  if (currentNotes.length) {
-    renderNotes(currentNotes, currentNotesFilterVideoId);
-  }
-  if (activeTabName === "overview" && currentAnalysis) {
-    await translateOverviewContent();
-  } else if (activeTabName === "notes" && currentNotes.length) {
-    await translateNotesContent();
-  } else if (activeTabName === "transcript") {
-    await translateTranscript();
-  }
+  if (mode === "original") renderTranscript();
+  if (currentAnalysis) renderAnalysisResults(currentAnalysis);
+  if (savedNotes.length) renderNotes();
+  if (activePanelTab === "transcript") translateVisibleTab("transcript");
 }
 
 function renderTranscriptSegmentContent(segment, mode, translated, error) {
@@ -2623,6 +2613,7 @@ function renderTranscriptSegmentContent(segment, mode, translated, error) {
 function renderTranscriptModeRows(segments, mode) {
   const transcriptList = document.getElementById("transcriptList");
   if (!transcriptList) return [];
+  hideTranscriptActions();
   transcriptList.innerHTML = "";
 
   const existingBadge = document.getElementById("transcriptSourceBadge");
@@ -2643,7 +2634,7 @@ function renderTranscriptModeRows(segments, mode) {
     const seconds = Math.floor(segment.start % 60);
     const timestamp = `${minutes}:${String(seconds).padStart(2, "0")}`;
     div.innerHTML = `
-      <span class="transcript-time">${timestamp}</span>
+      ${transcriptTimeButton(timestamp)}
       ${renderTranscriptSegmentContent(segment, mode, cached, "")}
     `;
     div.addEventListener("click", (event) =>
@@ -2710,6 +2701,7 @@ function updateTranslatedRow(segment, index, alignedItem, generation) {
   row.classList.toggle("translated", !!alignedItem.text);
   row.classList.toggle("translating", false);
   row.classList.toggle("translation-failed", !alignedItem.text);
+  transcriptActions?.refreshTranslation(row);
 
   const retry = row.querySelector(".translation-retry-btn");
   if (retry) {
@@ -2728,6 +2720,33 @@ function updateTranslatedRow(segment, index, alignedItem, generation) {
 }
 
 let activeTranslationQueue = null;
+const pendingTranscriptTranslations = new Map();
+
+// An observer and a newly opened Transcript view can need overlapping batches.
+// Share the individual results, including when only part of a batch overlaps.
+function sharedTranscriptTranslations(sourceBatch, videoId, targetLanguage) {
+  const entries = sourceBatch.map(segment => ({
+    segment,
+    key: JSON.stringify([videoId, targetLanguage, segment.id, segment.text]),
+  }));
+  const missing = entries.filter(({ key }) => !pendingTranscriptTranslations.has(key));
+  if (missing.length) {
+    const sources = missing.map(({ segment }) => ({ id: segment.id, text: segment.text }));
+    const batch = sendTranslationMessage({
+      action: "translateContent", contentType: "transcriptBatch",
+      targetLanguage, videoTitle: currentVideoTitle, content: { segments: sources },
+    }).then(result => {
+      if (!result?.success) throw new Error(result?.error || "Translation failed.");
+      return alignTranslatedSegmentBatch(sources, result.translatedContent?.segments);
+    }).catch(error => sources.map(({ id }) => ({ id, text: "", error: error.message || "Translation failed." })));
+    missing.forEach(({ key }, index) => {
+      const item = batch.then(results => results[index]);
+      pendingTranscriptTranslations.set(key, item);
+      void item.then(() => pendingTranscriptTranslations.delete(key));
+    });
+  }
+  return Promise.all(entries.map(({ key }) => pendingTranscriptTranslations.get(key)));
+}
 
 async function requestTranscriptTranslationBatch(
   indices,
@@ -2739,15 +2758,7 @@ async function requestTranscriptTranslationBatch(
   const sourceBatch = indices.map((index) => segments[index]);
   setTranslatingSpinner(true);
   try {
-    const result = await sendTranslationMessage({
-      action: "translateContent",
-      content: {
-        segments: sourceBatch.map(({ id, text }) => ({ id, text })),
-      },
-      contentType: "transcriptBatch",
-      targetLanguage: "zh",
-      videoTitle: currentVideoTitle,
-    });
+    const aligned = await sharedTranscriptTranslations(sourceBatch, videoId, "zh");
 
     const isStale =
       generation !== translationGeneration ||
@@ -2755,14 +2766,7 @@ async function requestTranscriptTranslationBatch(
       mode !== currentTranscriptMode;
     if (isStale) return;
 
-    const responseSegments = result?.success
-      ? result.translatedContent?.segments
-      : [];
-    const aligned = alignTranslatedSegmentBatch(sourceBatch, responseSegments);
     aligned.forEach((item, batchIndex) => {
-      if (!result?.success) {
-        item.error = result?.error || "Translation failed.";
-      }
       updateTranslatedRow(
         sourceBatch[batchIndex],
         indices[batchIndex],
@@ -2817,6 +2821,14 @@ async function translateTranscript() {
   const videoId = currentVideoId;
   const mode = currentTranscriptMode;
   if (transcriptScrollObserver) transcriptScrollObserver.disconnect();
+  const nativeChinese = /^(?:ai-)?zh(?:$|-(?:hans|cn|sg)(?:-|$))/i.test(currentTranscriptLanguage || "");
+  if (nativeChinese || (panelConfig && !panelConfig.hasAiKey)) {
+    renderTranscript();
+    document.getElementById("transcriptModeNotice").textContent = nativeChinese
+      ? "This subtitle track is already in Chinese. Showing its original text."
+      : "Showing original subtitles. Add your DeepSeek API key in Settings to translate them.";
+    return;
+  }
 
   const rows = renderTranscriptModeRows(segments, mode);
   const queue = [];
@@ -2824,20 +2836,18 @@ async function translateTranscript() {
   let processing = false;
 
   const processNext = async () => {
-    if (processing || queue.length === 0 || generation !== translationGeneration)
+    if (processing || queue.length === 0 || generation !== translationGeneration ||
+        !transcriptTabIsActive() || activeTranslationQueue?.enqueue !== enqueue)
       return;
     processing = true;
     const indices = queue.splice(0, TRANSLATION_BATCH_SIZE);
-    indices.forEach((index) => queued.delete(index));
     try {
-      await requestTranscriptTranslationBatch(
-        indices,
-        segments,
-        generation,
-        videoId,
-        mode,
-      );
+      const untranslated = indices.filter(index => !transcriptParagraphCache.has(transcriptTranslationCacheKey(segments[index])));
+      if (untranslated.length) {
+        await requestTranscriptTranslationBatch(untranslated, segments, generation, videoId, mode);
+      }
     } finally {
+      indices.forEach((index) => queued.delete(index));
       processing = false;
       if (queue.length && generation === translationGeneration) processNext();
     }
