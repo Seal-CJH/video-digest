@@ -94,6 +94,7 @@ function loadBackgroundHelpers({
       },
       runtime: {
         onInstalled: listeners,
+        onStartup: listeners,
         onMessage: listeners,
         openOptionsPage() {},
         getURL: (resourcePath) => `chrome-extension://test/${resourcePath}`,

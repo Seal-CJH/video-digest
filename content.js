@@ -1,16 +1,7 @@
 /**
  * CONTENT SCRIPT
  *
- * This script runs ON the YouTube page itself. It can see and modify
- * the YouTube page DOM (the HTML elements).
- *
- * It handles:
- * 1. Extracting video info (title, channel name) from the page
- * 2. Injecting "key moment" markers onto YouTube's progress bar
- * 3. Adding a "Digest" button to YouTube's action bar (next to Share/Save)
- *
- * Think of it like a robot sitting inside the YouTube tab,
- * reading the page and making small visual changes.
+ * Connects the YouTube and Bilibili players to the extension's notes and panel.
  */
 
 const DEBUG = false;
@@ -23,13 +14,68 @@ const debugLog = (...args) => {
 // ============================================================
 
 let ytdNoteButton = null;
+let playerCard = null;
+const suspendedCards = new Map();
+let playerButtonRequest = 0;
 let ytdNoteButtonTimer = null;
-let ytdNoteKeyboardListenerAdded = false;
+let playerControlsListening = false;
 let ytdNoteButtonRetryTimer = null;
 let ytdDigestButton = null;
 let digestButtonObserver = null;
 let digestButtonReconcileTimer = null;
 let digestButtonResizeListenerAdded = false;
+
+const bilibiliSite = window.location.origin === "https://www.bilibili.com";
+const bilibiliPlayerSelector = ".bpx-player-video-area, .bpx-player-container, #bilibili-player, .bilibili-player";
+
+function findVideo() {
+  if (!bilibiliSite) return document.querySelector("video.html5-main-video");
+  const player = document.querySelector(bilibiliPlayerSelector);
+  return player?.querySelector(".bpx-player-video-wrap :is(video, bwp-video)") ||
+    player?.querySelector("video, bwp-video") || null;
+}
+
+function findPlayerContainer() {
+  if (!bilibiliSite) return document.querySelector("#movie_player.html5-video-player, #movie_player, .html5-video-player");
+  return document.querySelector(".bpx-player-video-area") || document.querySelector(bilibiliPlayerSelector);
+}
+
+function isDisplayedVideo(video, videoId) {
+  if (!video || !videoId || videoId !== YTD_SETTINGS.getWatchVideoId(window.location.href)) return false;
+  const displayedId = bilibiliSite
+    ? YTD_SETTINGS.getWatchVideoId(document.querySelector("#multi_page .list-box li.on a[href]")?.href)
+    : video.closest("ytd-watch-flexy[video-id]")?.getAttribute("video-id");
+  return !displayedId || displayedId === videoId;
+}
+
+function pauseForNote(video) {
+  if (video.paused === true || video.ended === true) return true;
+  if (typeof video.pause === "function") {
+    try {
+      video.pause();
+      return true;
+    } catch {
+      // Some custom decoders expose controls only through the site's UI.
+    }
+  }
+  if (!bilibiliSite || video.localName !== "bwp-video") return false;
+  const player = video.closest(".bpx-player-container, #bilibili-player, .bilibili-player");
+  const button = player?.querySelector(".bpx-player-ctrl-play");
+  const label = button?.getAttribute("aria-label") || button?.getAttribute("data-title") || button?.title || "";
+  if (!/^(?:暂停|暫停|pause)(?:\s*[(（][^()（）]*[)）])?$/i.test(label.trim())) return false;
+  button.click();
+  return true;
+}
+
+// The WASM player can expose its clock only in the rendered controls when
+// viewed from Chrome's isolated content-script world.
+function readPlayerClock(video, property, selector) {
+  if (Number.isFinite(video?.[property])) return video[property];
+  if (!bilibiliSite) return null;
+  const clock = document.querySelector(selector)?.textContent.trim();
+  if (!clock || !/^\d+(?::[0-5]\d){1,2}$/.test(clock)) return null;
+  return clock.split(":").reduce((total, unit) => total * 60 + Number(unit), 0);
+}
 
 // ============================================================
 // INITIALIZATION
@@ -40,10 +86,15 @@ let digestButtonResizeListenerAdded = false;
  * We wait a bit for YouTube's UI to fully render.
  */
 function init() {
+  // A reloaded extension cannot use an editor left by its previous instance.
+  if (!playerCard) document.getElementById("ytd-note-card")?.remove();
   // Register the global "n" keyboard shortcut once
-  if (!ytdNoteKeyboardListenerAdded) {
-    document.addEventListener("keydown", handleNoteKeyboardShortcut);
-    ytdNoteKeyboardListenerAdded = true;
+  if (!playerControlsListening) {
+    // Capture before the page and any keyboard listener from an unloaded
+    // extension instance that still belongs to this document.
+    window.addEventListener("keydown", handleNoteKeyboardShortcut, true);
+    document.addEventListener("click", handlePlayerControlClick, true);
+    playerControlsListening = true;
   }
 
   // Try to inject the buttons immediately
@@ -54,6 +105,23 @@ function init() {
   // (YouTube is an SPA, so elements appear/disappear as you navigate)
   setupButtonObserver();
   setupDigestButtonResizeListener();
+  if (bilibiliSite) {
+    let previousVideo = YTD_SETTINGS.getWatchVideoId(window.location.href);
+    const onNavigate = () => {
+      const video = YTD_SETTINGS.getWatchVideoId(window.location.href);
+      if (video === previousVideo) return;
+      previousVideo = video;
+      reconcileBilibiliCard(video);
+      if (!video) {
+        ytdNoteButton?.remove();
+        ytdNoteButton = null;
+      }
+      injectDigestButton();
+      tryInjectNoteButton();
+    };
+    window.navigation?.addEventListener("currententrychange", onNavigate);
+    window.addEventListener("popstate", onNavigate);
+  }
 }
 
 /**
@@ -62,7 +130,7 @@ function init() {
  * after navigation, so a single immediate attempt can miss it.
  */
 function tryInjectNoteButton() {
-  if (!window.location.pathname.includes("/watch")) return;
+  if (!YTD_SETTINGS.getWatchVideoId(window.location.href)) return;
 
   // Clear any existing retry so we don't stack timers
   if (ytdNoteButtonRetryTimer) {
@@ -75,9 +143,7 @@ function tryInjectNoteButton() {
 
   function attempt() {
     attempts++;
-    const playerContainer = document.querySelector(
-      "#movie_player.html5-video-player, #movie_player, .html5-video-player",
-    );
+    const playerContainer = findPlayerContainer();
 
     if (playerContainer) {
       injectNoteButton();
@@ -90,7 +156,7 @@ function tryInjectNoteButton() {
 
     if (attempts >= maxAttempts) {
       debugLog(
-        "[YouTube Digest Content] Player container not found after retries, giving up",
+        "[Video Digest Content] Player container not found after retries, giving up",
       );
       if (ytdNoteButtonRetryTimer) {
         clearInterval(ytdNoteButtonRetryTimer);
@@ -122,12 +188,47 @@ if (document.readyState === "loading") {
  * When they send key moments, we highlight them on the progress bar.
  */
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  debugLog("[YouTube Digest Content] Received message:", message.action, message);
+  debugLog("[Video Digest Content] Received message:", message.action, message);
+
+  if (message.action === "playerCardCommand") {
+    const card = playerCard?.session === message.session ? playerCard :
+      Array.from(suspendedCards.values()).find(item => item.session === message.session);
+    if (sender.id !== chrome.runtime.id || !card) {
+      sendResponse({ success: false, error: "This capture has closed." });
+      return false;
+    }
+    if (message.cmd === "close") {
+      sendResponse({ success: true });
+      dismissPlayerCard(card);
+    } else if (message.cmd === "read" || message.cmd === "retry") {
+      if (message.cmd === "retry" && card.failed) startPlayerCapture(card);
+      card.result.then(sendResponse);
+      return true;
+    } else {
+      sendResponse({ success: false, error: "Unknown card action." });
+    }
+    return false;
+  }
+
+  if (message.action === "playerReady") {
+    sendResponse({ ready: true });
+    return false;
+  }
+
+  if (message.videoId && message.videoId !== YTD_SETTINGS.getWatchVideoId(window.location.href)) {
+    sendResponse(null);
+    return false;
+  }
 
   if (message.action === "getVideoInfo") {
     // Read video title and channel name from the page
+    const displayedId = document.querySelector("ytd-watch-flexy[video-id]")?.getAttribute("video-id");
+    if (displayedId && message.videoId && displayedId !== message.videoId) {
+      sendResponse(null);
+      return false;
+    }
     const info = extractVideoInfo();
-    debugLog("[YouTube Digest Content] Returning video info:", info);
+    debugLog("[Video Digest Content] Returning video info:", info);
     sendResponse(info);
     return false; // Synchronous response
   }
@@ -140,31 +241,36 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.action === "getCurrentTime") {
     // Return the current video playback time (used by auto-scroll)
-    const video = document.querySelector("video.html5-main-video");
+    const video = findVideo();
     sendResponse({
-      currentTime: video ? Math.floor(video.currentTime) : 0,
+      currentTime: Math.floor(readPlayerClock(video, "currentTime", ".bpx-player-ctrl-time-current") || 0),
       paused: video ? video.paused : true,
     });
     return false;
   }
 
+  if (message.action === "pauseForNote") {
+    const video = findVideo();
+    sendResponse({ success: isDisplayedVideo(video, message.videoId) && pauseForNote(video) });
+    return false;
+  }
+
   if (message.action === "seekTo") {
     // Jump the video to a specific timestamp
-    debugLog("[YouTube Digest Content] Seeking to:", message.seconds);
-    seekToTimestamp(message.seconds);
-    sendResponse({ success: true });
+    debugLog("[Video Digest Content] Seeking to:", message.seconds);
+    sendResponse({ success: seekToTimestamp(message.seconds) });
     return false;
   }
 
   if (message.action === "showNoteSavedFeedback") {
     // Show brief feedback that note was saved
-    showNoteSavedToast(message.note);
+    showNoteToast(message.note);
     sendResponse({ success: true });
     return false;
   }
 
   // Unknown action - still send a response to prevent hanging
-  debugLog("[YouTube Digest Content] Unknown action:", message.action);
+  debugLog("[Video Digest Content] Unknown action:", message.action);
   sendResponse({ success: false, error: "Unknown action" });
   return false;
 });
@@ -177,7 +283,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
  * Injects a "Digest" button into YouTube's action bar.
  * The button appears next to Share, Save, etc. below the video.
  *
- * When clicked, it opens the YouTube Digest side panel.
+ * When clicked, it opens the Video Digest side panel.
  */
 function isVisibleDigestHost(element) {
   if (!element || !element.isConnected) return false;
@@ -196,6 +302,10 @@ function isVisibleDigestHost(element) {
  * button group inside the visible action row for the current video.
  */
 function findDigestButtonHost() {
+  if (bilibiliSite) {
+    const hosts = document.querySelectorAll(".video-toolbar-left-main, .video-toolbar-left, #arc_toolbar_report .ops");
+    return Array.from(hosts).find(isVisibleDigestHost) || null;
+  }
   const primaryActionRows = Array.from(
     document.querySelectorAll("ytd-watch-metadata #actions-inner"),
   );
@@ -231,7 +341,7 @@ function createDigestButton() {
   const digestButton = document.createElement("button");
   digestButton.id = "ytd-digest-button";
   digestButton.type = "button";
-  digestButton.setAttribute("aria-label", "Open YouTube Digest");
+  digestButton.setAttribute("aria-label", "Open Video Digest");
   digestButton.innerHTML = `
     <span class="ytd-digest-icon" style="font-size: 11px;">▶</span>
     <span class="ytd-digest-label">Digest</span>
@@ -275,26 +385,25 @@ function createDigestButton() {
     digestButton.style.transform = "scale(1)";
   });
 
-  // Click handler — open the side panel
-  digestButton.addEventListener("click", async (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-
-    debugLog("[YouTube Digest] Digest button clicked");
-
-    // Send message to background script to open side panel
-    try {
-      const result = await chrome.runtime.sendMessage({
-        action: "openSidePanel",
-      });
-      debugLog("[YouTube Digest] openSidePanel response:", result);
-    } catch (err) {
-      console.error("[YouTube Digest] Failed to open side panel:", err);
-    }
-  });
-
-  ytdDigestButton = digestButton;
   return digestButton;
+}
+
+// Handle the current DOM node immediately, including one just recreated by
+// YouTube or by an older content script whose extension has been unloaded.
+async function handlePlayerControlClick(event) {
+  const button = event.target.closest?.("#ytd-note-button, #ytd-digest-button");
+  if (!button || !chrome.runtime.id || !YTD_SETTINGS.getWatchVideoId(window.location.href)) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (button.id === "ytd-note-button") {
+    await saveCurrentNote(button);
+    return;
+  }
+  try {
+    await chrome.runtime.sendMessage({ action: "openSidePanel" });
+  } catch (error) {
+    console.error("[Video Digest] Failed to open side panel:", error);
+  }
 }
 
 /**
@@ -307,7 +416,7 @@ function injectDigestButton() {
     document.querySelectorAll("#ytd-digest-button"),
   );
 
-  if (!window.location.pathname.includes("/watch")) {
+  if (!YTD_SETTINGS.getWatchVideoId(window.location.href)) {
     existingButtons.forEach((button) => button.remove());
     ytdDigestButton = null;
     return false;
@@ -315,7 +424,7 @@ function injectDigestButton() {
 
   const actionsContainer = findDigestButtonHost();
   if (!actionsContainer) {
-    debugLog("[YouTube Digest Content] Visible actions container not found yet");
+    debugLog("[Video Digest Content] Visible actions container not found yet");
     return false;
   }
 
@@ -324,9 +433,11 @@ function injectDigestButton() {
   );
 
   if (!digestButton) {
-    existingButtons.forEach((button) => button.remove());
-    existingButtons.length = 0;
-    digestButton = createDigestButton();
+    // An older observer can still own a button on an open watch page. Adopt
+    // the visible node so it does not keep replacing ours after DOM changes.
+    digestButton = existingButtons.find((button) => button.parentElement === actionsContainer)
+      || createDigestButton();
+    ytdDigestButton = digestButton;
   }
 
   existingButtons.forEach((button) => {
@@ -341,14 +452,12 @@ function injectDigestButton() {
     actionsContainer.insertBefore(digestButton, actionsContainer.firstChild);
   }
 
-  debugLog("[YouTube Digest Content] Digest button reconciled");
+  debugLog("[Video Digest Content] Digest button reconciled");
   return true;
 }
 
 function scheduleDigestButtonReconciliation(delay = 80) {
-  if (digestButtonReconcileTimer) {
-    clearTimeout(digestButtonReconcileTimer);
-  }
+  if (digestButtonReconcileTimer) return;
 
   digestButtonReconcileTimer = setTimeout(() => {
     digestButtonReconcileTimer = null;
@@ -374,7 +483,7 @@ function setupButtonObserver() {
 
   digestButtonObserver = new MutationObserver(() => {
     // Check if we need to inject the buttons
-    if (window.location.pathname.includes("/watch")) {
+    if (YTD_SETTINGS.getWatchVideoId(window.location.href)) {
       scheduleDigestButtonReconciliation();
       if (!ytdNoteButton || !ytdNoteButton.isConnected) {
         tryInjectNoteButton();
@@ -400,47 +509,36 @@ function setupButtonObserver() {
  */
 function injectNoteButton() {
   // Don't inject if we're not on a video page
-  if (!window.location.pathname.includes("/watch")) return;
+  if (!YTD_SETTINGS.getWatchVideoId(window.location.href)) return;
 
   // Don't inject if button already exists and is properly tracked.
   // If a stale button exists (e.g., from a previous content-script instance),
   // remove it and re-inject so event listeners are attached to the live one.
   const existingButton = document.getElementById("ytd-note-button");
-  if (existingButton) {
-    if (ytdNoteButton === existingButton && existingButton.isConnected) {
-      return; // already injected and connected
-    }
-    existingButton.remove();
-  }
+  if (existingButton && ytdNoteButton === existingButton && existingButton.isConnected) return;
 
   // Find the video player container. YouTube rebuilds this dynamically, so
   // we try the most common selectors.
-  const playerContainer = document.querySelector(
-    "#movie_player.html5-video-player, " +
-      "#movie_player, " +
-      ".html5-video-player",
-  );
+  const playerContainer = findPlayerContainer();
 
   if (!playerContainer) {
     debugLog(
-      "[YouTube Digest Content] Player container not found yet, will retry",
+      "[Video Digest Content] Player container not found yet, will retry",
     );
     return;
   }
 
   // Ensure the player container has relative positioning for absolute children
-  if (
-    window.getComputedStyle(playerContainer).position === "static" ||
-    !playerContainer.style.position
-  ) {
+  if (window.getComputedStyle(playerContainer).position === "static") {
     playerContainer.style.position = "relative";
   }
 
-  debugLog("[YouTube Digest Content] Injecting note button");
+  debugLog("[Video Digest Content] Injecting note button");
 
   // Create the note button — a soft rounded pill that floats over the player
-  const noteButton = document.createElement("button");
+  const noteButton = existingButton || document.createElement("button");
   noteButton.id = "ytd-note-button";
+  noteButton.disabled = false;
   noteButton.innerHTML = `
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="margin-right: 7px;">
       <path d="M12 20h9"></path>
@@ -507,16 +605,9 @@ function injectNoteButton() {
     noteButton.style.transform = "translateY(0)";
   });
 
-  // Click handler — save the current moment as a note
-  noteButton.addEventListener("click", async (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    await saveCurrentNote();
-  });
+  if (noteButton.parentElement !== playerContainer) playerContainer.appendChild(noteButton);
 
-  playerContainer.appendChild(noteButton);
-
-  debugLog("[YouTube Digest Content] Note button injected");
+  debugLog("[Video Digest Content] Note button injected");
 }
 
 function showNoteButton() {
@@ -544,7 +635,8 @@ function resetNoteButtonTimer() {
  * in an input field.
  */
 function handleNoteKeyboardShortcut(e) {
-  if (!window.location.pathname.includes("/watch")) return;
+  if (!chrome.runtime.id || e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!YTD_SETTINGS.getWatchVideoId(window.location.href)) return;
   if (e.key !== "n" && e.key !== "N") return;
 
   // Ignore if the user is typing in an input/textarea/contenteditable
@@ -568,90 +660,281 @@ function handleNoteKeyboardShortcut(e) {
   saveCurrentNote();
 }
 
-/**
- * Captures the current timestamp and saves it as a note.
- */
-async function saveCurrentNote() {
-  debugLog("[YouTube Digest] Saving note");
+function readVisibleCaption(video, videoId) {
+  const player = video.closest(bilibiliSite ? bilibiliPlayerSelector : "#movie_player, .html5-video-player");
+  if (!player || player.matches(".ad-showing, .ad-interrupting")) return "";
+  const displayedId = video.closest("ytd-watch-flexy[video-id]")?.getAttribute("video-id");
+  if (displayedId && displayedId !== videoId) return "";
+  const segments = player.querySelectorAll(bilibiliSite
+    ? ".bpx-player-subtitle-wrap .bpx-player-subtitle-item, .bili-subtitle-x-subtitle-panel-text, .bilibili-player-video-subtitle .subtitle-item"
+    : ".ytp-caption-window-container .ytp-caption-segment");
+  return Array.from(segments)
+    .filter((segment) => segment.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }))
+    .map((segment) => segment.textContent.trim())
+    .filter(Boolean)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .slice(0, 3000);
+}
 
-  const video = document.querySelector("video.html5-main-video");
-  if (!video) {
-    console.error("[YouTube Digest] No video element found");
-    return;
+function captureVideoFrame(video) {
+  const unavailable = (reason) => ({ screenshot: null, screenshotError: reason });
+  if (video.localName === "bwp-video") {
+    return unavailable("This video decoder cannot share a frame. You can still save a timestamp and your thoughts.");
   }
-
-  // Go back 3 seconds to capture what was just said (user reacts after hearing it)
-  const currentTime = Math.max(0, Math.floor(video.currentTime) - 3);
-  const videoInfo = extractVideoInfo();
-  const videoId = new URLSearchParams(window.location.search).get("v");
-
-  const noteButton = ytdNoteButton;
-  const originalContent = noteButton ? noteButton.innerHTML : "";
-
-  if (noteButton) {
-    noteButton.innerHTML =
-      '<span style="letter-spacing: 0.2px;">SAVING...</span>';
-    noteButton.style.pointerEvents = "none";
+  if (video.mediaKeys) {
+    return unavailable("This video uses protected playback. You can still save a timestamp and your thoughts.");
   }
-
+  if (!video.videoWidth || !video.videoHeight || video.readyState < 2) {
+    return unavailable("The video frame is not ready. Play the video and open a new note to capture it.");
+  }
   try {
-    const result = await chrome.runtime.sendMessage({
-      action: "saveNote",
-      videoId: videoId,
-      timestamp: currentTime,
-      videoTitle: videoInfo.title,
-      channelName: videoInfo.channelName,
-    });
-
-    if (result.success) {
-      if (noteButton) {
-        noteButton.innerHTML =
-          '<span style="letter-spacing: 0.2px;">SAVED</span>';
-        noteButton.style.background = "#7c8b6f";
+    const canvas = document.createElement("canvas");
+    const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
+    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+    canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+    for (const quality of [0.82, 0.65, 0.45]) {
+      const image = canvas.toDataURL("image/jpeg", quality);
+      if (image.startsWith("data:image/jpeg;base64,") && image.length <= 700000) {
+        return { screenshot: image, screenshotError: "" };
       }
-      showNoteSavedToast(result.note);
-    } else {
-      if (noteButton) {
-        noteButton.innerHTML =
-          '<span style="letter-spacing: 0.2px;">ERROR</span>';
-      }
-      console.error("[YouTube Digest] Save note error:", result.error);
     }
-  } catch (err) {
-    if (noteButton) {
-      noteButton.innerHTML =
-        '<span style="letter-spacing: 0.2px;">ERROR</span>';
-    }
-    console.error("[YouTube Digest] Save note exception:", err);
+    return unavailable("This frame could not be compressed. You can still save your note.");
+  } catch {
+    return unavailable("The player blocked access to this frame. You can still save a timestamp and your thoughts.");
   }
-
-  setTimeout(() => {
-    if (noteButton) {
-      noteButton.innerHTML = originalContent;
-      noteButton.style.background = "#c8674f";
-      noteButton.style.pointerEvents = "auto";
-    }
-  }, 2000);
 }
 
 /**
- * Shows a toast notification when a note is saved.
+ * Captures the current timestamp and saves it as a note.
  */
-function showNoteSavedToast(note) {
+async function saveCurrentNote(noteButton = ytdNoteButton) {
+  const videoId = YTD_SETTINGS.getWatchVideoId(window.location.href);
+  if (bilibiliSite) reconcileBilibiliCard(videoId);
+  if (playerCard?.frame) {
+    if (!playerCard.frame.isConnected) syncPlayerCard();
+    playerCard.frame.focus();
+    return;
+  }
+  if (noteButton?.disabled) return;
+  const video = findVideo();
+  if (!isDisplayedVideo(video, videoId)) return;
+  const time = readPlayerClock(video, "currentTime", ".bpx-player-ctrl-time-current");
+  if (time === null) {
+    showNoteToast(null, "The player time is not available yet. Play the video and try again.");
+    return;
+  }
+  const playbackTime = Math.max(0, Math.floor(time));
+  pauseForNote(video);
+  const frameCapture = captureVideoFrame(video);
+  const videoInfo = extractVideoInfo();
+  const visibleCaption = readVisibleCaption(video, videoId);
+  const session = crypto.randomUUID();
+  const card = {
+    session, noteButton, frameCapture, screenshotSeconds: playbackTime,
+    capture: {
+      action: "saveNote", captureId: crypto.randomUUID(), videoId,
+      // Capture what the viewer heard just before reaching for Note.
+      timestamp: bilibiliSite ? playbackTime : Math.max(0, playbackTime - 3),
+      playbackSeconds: time,
+      videoTitle: videoInfo.title, channelName: videoInfo.channelName,
+      ...(visibleCaption && { visibleCaption, visibleCaptionTimestamp: playbackTime }),
+    },
+  };
+  playerCard = card;
+  startPlayerCapture(card);
+  try {
+    mountPlayerCard(card);
+  } catch (error) {
+    card.frame?.remove();
+    card.frame = null;
+    console.warn("[Video Digest] Could not open note editor:", error);
+  }
+  const outcome = await card.result;
+  if (!card.frame) {
+    if (playerCard === card) playerCard = null;
+    try {
+      showNoteToast(outcome.note, outcome.error);
+    } catch (error) {
+      console.warn("[Video Digest] Could not display note feedback:", error);
+    }
+  }
+}
+
+function startPlayerCapture(card) {
+  const request = ++playerButtonRequest;
+  const button = card.noteButton;
+  const label = button?.querySelector("span");
+  if (label) {
+    button.disabled = true;
+    label.textContent = "SAVING...";
+  }
+  card.failed = false;
+  card.result = (async () => {
+    let result;
+    try {
+      const response = await chrome.runtime.sendMessage(card.capture);
+      if (!response?.success || !response.note) {
+        throw new Error(response?.message || response?.error || "Could not save this excerpt. Try again.");
+      }
+      result = { success: true, note: response.note, ...card.frameCapture, screenshotSeconds: card.screenshotSeconds };
+    } catch (error) {
+      const message = /extension context invalidated/i.test(error.message)
+        ? `Refresh this ${bilibiliSite ? "Bilibili" : "YouTube"} tab, then save the note again.`
+        : error.message || "Could not save this excerpt. Try again.";
+      card.failed = true;
+      result = { success: false, error: message };
+    }
+    if (label && request === playerButtonRequest) {
+      label.textContent = result.success ? "SAVED" : "TRY AGAIN";
+      button.title = result.error || "";
+      button.style.background = result.success ? "#7c8b6f" : "#c8674f";
+      setTimeout(() => {
+        if (request !== playerButtonRequest) return;
+        label.textContent = "Note";
+        button.style.background = "#c8674f";
+        button.disabled = false;
+      }, 1200);
+    }
+    return result;
+  })();
+}
+
+function mountPlayerCard(card) {
+  const frame = document.createElement("iframe");
+  frame.id = "ytd-note-card";
+  frame.title = "Edit Video Digest note";
+  frame.popover = "manual";
+  frame.src = chrome.runtime.getURL("note-card.html");
+  // Deliver only a routing token to this specific extension frame. The host
+  // cannot recover the token by inspecting the iframe element or its URL.
+  frame.addEventListener("load", () => {
+    const origin = chrome.runtime.getURL("").slice(0, -1);
+    frame.contentWindow.postMessage({ type: "ytd-open-note", session: card.session }, origin);
+  });
+  frame.style.cssText = `
+    position: fixed; inset: auto; margin: 0; padding: 0;
+    width: min(370px, calc(100vw - 24px)); height: min(465px, calc(100vh - 24px));
+    max-width: none; max-height: none; box-sizing: border-box;
+    border: 1px solid #ddd4c4; border-radius: 14px; background: #fff;
+    box-shadow: 0 12px 40px rgba(30, 24, 16, .28); z-index: 2147483647;
+  `;
+  card.frame = frame;
+  (document.fullscreenElement || document.body).appendChild(frame);
+  frame.showPopover();
+  positionPlayerCard();
+  window.addEventListener("resize", positionPlayerCard);
+  window.addEventListener("scroll", positionPlayerCard, true);
+  document.addEventListener("fullscreenchange", syncPlayerCard);
+  frame.focus();
+}
+
+function positionPlayerCard() {
+  const frame = playerCard?.frame;
+  if (!frame?.isConnected) return;
+  const anchor = ytdNoteButton?.getBoundingClientRect();
+  const width = frame.offsetWidth;
+  const height = frame.offsetHeight;
+  const right = anchor?.width ? anchor.right : window.innerWidth - 12;
+  const below = anchor?.height ? anchor.bottom + 8 : 12;
+  frame.style.left = Math.max(12, Math.min(window.innerWidth - width - 12, right - width)) + "px";
+  frame.style.top = Math.max(12, Math.min(window.innerHeight - height - 12, below)) + "px";
+}
+
+function syncPlayerCard() {
+  const frame = playerCard?.frame;
+  if (!frame) return;
+  // An iframe outside the fullscreen subtree can paint but cannot receive
+  // pointer events. moveBefore preserves its document on recent Chrome.
+  // Older versions restore the draft in the iframe after reparenting.
+  if (frame.isConnected) frame.hidePopover();
+  const parent = document.fullscreenElement || document.body;
+  if (frame.parentElement !== parent) {
+    if (parent.moveBefore && frame.isConnected) parent.moveBefore(frame, null);
+    else parent.appendChild(frame);
+  }
+  if (YTD_SETTINGS.getWatchVideoId(window.location.href)) {
+    frame.showPopover();
+    positionPlayerCard();
+  }
+}
+
+// Bilibili switches parts without leaving the document. Keep the old editor's
+// private iframe alive so that unsaved text survives a round trip to another part.
+function reconcileBilibiliCard(videoId) {
+  if (playerCard && playerCard.capture.videoId !== videoId) {
+    const previous = playerCard;
+    if (previous.frame) {
+      if (previous.frame.isConnected) previous.frame.hidePopover();
+      previous.frame.id = "";
+      suspendedCards.set(previous.capture.videoId, previous);
+    }
+    playerCard = null;
+    playerButtonRequest++;
+    if (ytdNoteButton) {
+      ytdNoteButton.disabled = false;
+      const label = ytdNoteButton.querySelector("span");
+      if (label) label.textContent = "Note";
+      ytdNoteButton.style.background = "#c8674f";
+    }
+  }
+  if (!playerCard && suspendedCards.has(videoId)) {
+    playerCard = suspendedCards.get(videoId);
+    suspendedCards.delete(videoId);
+    playerCard.frame.id = "ytd-note-card";
+    syncPlayerCard();
+  }
+}
+
+function dismissPlayerCard(card) {
+  const active = card === playerCard;
+  if (active) playerCard = null;
+  else suspendedCards.delete(card.capture.videoId);
+  if (!playerCard && !suspendedCards.size) {
+    window.removeEventListener("resize", positionPlayerCard);
+    window.removeEventListener("scroll", positionPlayerCard, true);
+    document.removeEventListener("fullscreenchange", syncPlayerCard);
+  }
+  card.frame?.remove();
+  if (active && card.noteButton?.isConnected) {
+    card.noteButton.disabled = false;
+    card.noteButton.focus({ preventScroll: true });
+  }
+}
+
+/**
+ * Shows the saved passage or the reason the player could not save it.
+ */
+function showNoteToast(note, failure) {
   // Remove existing toast
   const existing = document.getElementById("ytd-note-toast");
   if (existing) existing.remove();
 
   const toast = document.createElement("div");
   toast.id = "ytd-note-toast";
-  toast.innerHTML = `
+  toast.setAttribute("role", failure ? "alert" : "status");
+  if (failure) {
+    toast.textContent = "Note could not be saved. " + failure;
+  } else {
+    toast.innerHTML = `
     <div style="font-weight: 700; margin-bottom: 6px; color: #c8674f;">📝 Note saved</div>
     <div style="font-size: 12px; color: #6b6258; margin-bottom: 8px;">${escapeHtmlForContent(note.timestamp)} — ${escapeHtmlForContent(note.videoTitle)}</div>
     <div style="font-size: 13px; line-height: 1.55; color: #2e2a24;">"${escapeHtmlForContent(note.text)}"</div>
-    <div style="margin-top: 10px; font-size: 11px;">
+    <div style="margin-top: 4px; font-size: 11px;">
       <a href="${escapeHtmlForContent(note.timestampedUrl)}" style="color: #c8674f; font-weight: 600; text-decoration: none;">🔗 Copy link</a>
     </div>
-  `;
+    `;
+    toast.querySelector("a").addEventListener("click", async (e) => {
+      e.preventDefault();
+      try {
+        await navigator.clipboard.writeText(note.timestampedUrl);
+        e.target.textContent = "✓ Copied!";
+      } catch (err) {
+        console.error("Copy failed:", err);
+      }
+    });
+  }
 
   toast.style.cssText = `
     position: fixed;
@@ -659,6 +942,7 @@ function showNoteSavedToast(note) {
     right: 20px;
     z-index: 999999;
     background: #ffffff;
+    color: #2e2a24;
     border: 1px solid #ece5d9;
     border-radius: 14px;
     padding: 16px 20px;
@@ -678,23 +962,15 @@ function showNoteSavedToast(note) {
   `;
   document.head.appendChild(style);
 
-  // Copy link handler
-  toast.querySelector("a").addEventListener("click", async (e) => {
-    e.preventDefault();
-    try {
-      await navigator.clipboard.writeText(note.timestampedUrl);
-      e.target.textContent = "✓ Copied!";
-    } catch (err) {
-      console.error("Copy failed:", err);
-    }
-  });
-
   document.body.appendChild(toast);
 
   // Auto-dismiss after 5 seconds
   setTimeout(() => {
     toast.style.animation = "ytdSlideIn 0.3s ease reverse";
-    setTimeout(() => toast.remove(), 300);
+    setTimeout(() => {
+      toast.remove();
+      style.remove();
+    }, 300);
   }, 5000);
 }
 
@@ -707,6 +983,17 @@ function showNoteSavedToast(note) {
  * These are just sitting in the HTML — we grab them from the DOM elements.
  */
 function extractVideoInfo() {
+  if (bilibiliSite) {
+    const title = document.querySelector("h1.video-title, #viewbox_report h1, h1")?.textContent.trim() ||
+      document.title.replace(/\s*[_-]\s*哔哩哔哩.*$/, "").trim();
+    const part = document.querySelector("#multi_page .list-box li.on .part")?.textContent.trim();
+    return {
+      title: part && part !== title ? `${title} · ${part}` : title,
+      channelName: document.querySelector(".up-info-container .up-name, #v_upinfo .username, .up-name")?.textContent.trim() || "",
+      duration: readPlayerClock(findVideo(), "duration", ".bpx-player-ctrl-time-duration") || 0,
+      description: document.querySelector("#v_desc .desc-info-text")?.textContent.trim() || "",
+    };
+  }
   // The video title is in an h1 element inside the #title container
   const titleElement = document.querySelector(
     "h1.ytd-watch-metadata yt-formatted-string, #title h1 yt-formatted-string",
@@ -770,18 +1057,21 @@ function highlightKeyMoments(moments, videoDuration) {
  * which is the standard HTML5 way to seek in a video.
  */
 function seekToTimestamp(seconds) {
-  const video = document.querySelector("video.html5-main-video");
-  if (!video) {
-    console.error("[YouTube Digest Content] No video element found for seek");
-    return;
+  if (!Number.isFinite(seconds) || seconds < 0) return false;
+  const video = findVideo();
+  if (!video) return false;
+  if (bilibiliSite && !Number.isFinite(video.currentTime)) {
+    const videoId = YTD_SETTINGS.getWatchVideoId(window.location.href);
+    if (!videoId) return false;
+    window.location.assign(YTD_SETTINGS.timestampedVideoUrl(videoId, seconds));
+    return true;
   }
-
-  debugLog("[YouTube Digest Content] Seeking to:", seconds);
   video.currentTime = seconds;
   // Also play the video if it's paused
   if (video.paused) {
-    video.play().catch(() => {}); // Ignore autoplay errors
+    video.play?.()?.catch(() => {}); // Ignore autoplay errors
   }
+  return true;
 }
 
 function escapeHtmlForContent(text) {
@@ -805,6 +1095,7 @@ function escapeHtmlForContent(text) {
  * we clean up old markers and re-inject the button.
  */
 document.addEventListener("yt-navigate-finish", () => {
+  syncPlayerCard();
   // Clean up old key moment markers when navigating to a new video
   const existingMarkers = document.querySelectorAll(".ytd-key-moment-markers");
   existingMarkers.forEach((m) => m.remove());

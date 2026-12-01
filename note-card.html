@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Edit Video Digest note</title>
+    <link rel="stylesheet" href="note-card.css">
+    <script src="note-topic-input.js" defer></script>
+    <script src="note-card.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Video note</h1>
+        <button id="close" type="button" aria-label="Close note">×</button>
+      </header>
+      <section class="source" aria-label="Video source">
+        <p class="source-line"><span id="time"></span><span id="source-title"></span></p>
+        <blockquote id="excerpt">Saving note…</blockquote>
+      </section>
+      <form id="form">
+        <div id="frame-choice" hidden>
+          <label class="frame-option"><input id="attach-frame" type="checkbox"> Attach screenshot <span id="frame-time"></span></label>
+          <img id="frame-preview" alt="Video frame to attach to this note" hidden>
+        </div>
+        <p id="frame-error" role="status" hidden></p>
+        <label for="thoughts">Your thoughts</label>
+        <textarea id="thoughts" rows="3" placeholder="What do you want to remember?"></textarea>
+        <label for="topic">Topic <span id="topicOrigin" aria-live="polite"></span></label>
+        <input id="topic" list="topics" autocomplete="off" placeholder="Auto-file or enter a topic">
+        <datalist id="topics"></datalist>
+        <p id="status" role="status"></p>
+        <footer id="actions">
+          <button type="button" id="retry" hidden>Retry note</button>
+          <button type="submit" class="primary" id="save" disabled>Save</button>
+        </footer>
+        <div id="confirm" hidden>
+          <span>Discard your edits?</span>
+          <div>
+            <button type="button" id="discard">Discard changes</button>
+            <button type="button" id="keep" class="primary">Keep editing</button>
+          </div>
+        </div>
+      </form>
+    </main>
+  </body>
+</html>

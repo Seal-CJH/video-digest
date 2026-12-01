@@ -3,14 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>YouTube Digest Settings</title>
+    <title>Video Digest Settings</title>
     <link rel="stylesheet" href="options.css" />
   </head>
   <body>
     <main class="settings-shell">
       <header>
         <div class="settings-heading-row">
-          <div class="eyebrow">YouTube Digest</div>
+          <div class="eyebrow">Video Digest</div>
           <div
             class="language-switch"
             role="group"
@@ -59,7 +59,7 @@
           />
           <p class="help">
             <span data-i18n="supadataHelp"
-              >Used to fetch timestamped YouTube subtitles.</span
+              >Used for YouTube subtitles. Bilibili supplies its own subtitles.</span
             >
             <a
               href="https://dash.supadata.ai/auth/sign-up"
@@ -99,8 +99,8 @@
           />
           <p class="help">
             <span data-i18n="deepseekHelp"
-              >YouTube Digest uses DeepSeek V4 Flash for overviews,
-              explanations, translation, and note polishing.</span
+              >Video Digest uses DeepSeek V4 Flash for overviews,
+              explanations, translation, note polishing, and topic classification.</span
             >
             <a
               href="https://platform.deepseek.com/api_keys"
@@ -111,9 +111,10 @@
             ><span data-i18n="deepseekHelpSuffix">.</span>
           </p>
           <div class="privacy-note" data-i18n="privacyNote">
-            When you use AI features, DeepSeek receives the video transcript
-            and relevant video context. Review DeepSeek's terms and pricing
-            before saving.
+            With a DeepSeek key, the side panel automatically sends the transcript
+            and video context to generate an overview when one is missing from
+            the cache. For notes that need a topic, it can send the video title
+            and excerpt. Review DeepSeek's terms and pricing before saving.
           </div>
         </section>
 
@@ -149,7 +150,7 @@
           </p>
           <ol class="customization-steps">
             <li data-i18n="customizationStepFolder">
-              Open the extracted YouTube Digest project folder in your coding
+              Open the extracted Video Digest project folder in your coding
               agent.
             </li>
             <li data-i18n="customizationStepReplace">
@@ -176,7 +177,7 @@
               and model you want to use.</span
             >
           </div>
-          <textarea id="customizationPrompt" rows="12" aria-describedby="customizationPromptReminder">Customize this local YouTube Digest workspace to use [PROVIDER] with [MODEL]. Work only in the current workspace. Before editing, verify that it contains manifest.json and that the manifest name is YouTube Digest. If verification fails, stop and ask me to open the extracted YouTube Digest project folder in my coding agent. Do not search other folders, edit a guessed copy, assume an installation path, or claim Chrome can reveal the absolute OS source path. Update the provider's API endpoint, request format, and minimum Chrome host permissions. Preserve bring-your-own-key and local Chrome storage. Never put API keys in source code, commits, logs, screenshots, this prompt, or chat; after the code is ready, tell me where to enter the key myself. Keep DeepSeek-only request fields and retry behavior isolated to DeepSeek. Handle provider-specific rules separately so one provider does not affect another. Update README.md, README.zh-CN.md, PRIVACY.md, SECURITY.md, and tests. Run npm test, npm run check, and npm run package. Then explain how to reload the unpacked extension and test it on a real YouTube video.</textarea>
+          <textarea id="customizationPrompt" rows="12" aria-describedby="customizationPromptReminder">Customize this local Video Digest workspace to use [PROVIDER] with [MODEL]. Work only in the current workspace. Before editing, verify that it contains manifest.json and that the manifest name is Video Digest. If verification fails, stop and ask me to open the extracted Video Digest project folder in my coding agent. Do not search other folders, edit a guessed copy, assume an installation path, or claim Chrome can reveal the absolute OS source path. Update the provider's API endpoint, request format, and minimum Chrome host permissions. Preserve bring-your-own-key and local Chrome storage. Never put API keys in source code, commits, logs, screenshots, this prompt, or chat; after the code is ready, tell me where to enter the key myself. Keep DeepSeek-only request fields and retry behavior isolated to DeepSeek. Handle provider-specific rules separately so one provider does not affect another. Update README.md, README.zh-CN.md, PRIVACY.md, SECURITY.md, and tests. Run npm test, npm run check, and npm run package. Then explain how to reload the unpacked extension and test it on YouTube and Bilibili videos.</textarea>
           <div class="copy-actions">
             <button
               id="copyCustomizationPromptBtn"
@@ -193,8 +194,8 @@
       <section class="card data-card">
         <h2 data-i18n="localData">Local data</h2>
         <p class="help" data-i18n="localDataHelp">
-          Digests, translations, and notes are stored only in this Chrome
-          profile. You can remove them at any time.
+          Digests, translations, notes, and saved video frames are stored in this Chrome
+          profile. Deleting notes also deletes their screenshots.
         </p>
         <div class="data-actions">
           <button id="clearCacheBtn" type="button" data-i18n="clearCache">
@@ -215,13 +216,23 @@
         <span id="dataStatus" role="status" aria-live="polite"></span>
       </section>
 
-      <footer data-i18n-html="footer">
-        Read <a href="PRIVACY.md" target="_blank">PRIVACY.md</a> in the
-        repository for the complete data-flow description.
+      <footer>
+        <p>
+          <a href="https://github.com/zarazhangrui/youtube-digest" target="_blank" rel="noreferrer" data-i18n="originalProject">Original project by Zara Zhang (YouTube Digest)</a>
+          ·
+          <a href="https://github.com/Seal-CJH/video-digest" target="_blank" rel="noreferrer" data-i18n="forkMaintainer">Fork maintained by Seal-CJH (Video Digest)</a>
+          <br />
+          <span data-i18n="forkFeatures">This fork adds Bilibili subtitles, notes with screenshots, and Markdown export.</span>
+        </p>
+        <p data-i18n-html="footer">
+          Read <a href="PRIVACY.md" target="_blank">PRIVACY.md</a> in the
+          repository for the complete data-flow description.
+        </p>
       </footer>
     </main>
 
     <script src="settings.js"></script>
+    <script src="digest-cache.js"></script>
     <script src="options.js"></script>
   </body>
 </html>

@@ -12,10 +12,13 @@ command -v zip >/dev/null 2>&1 || {
   exit 1
 }
 
+# Capture the list only after validation succeeds. Process substitution would
+# hide the check script's exit status from the loop.
+validated_files="$("$check_script" --print-files)"
 release_files=()
 while IFS= read -r file; do
   [[ -n "$file" ]] && release_files+=("$file")
-done < <("$check_script" --print-files)
+done <<< "$validated_files"
 
 if ((${#release_files[@]} == 0)); then
   printf 'Packaging failed: release allowlist is empty\n' >&2
@@ -29,9 +32,9 @@ if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
 fi
 
 mkdir -p "$dist_dir"
-temporary_dir="$(mktemp -d "$dist_dir/.youtube-digest-package.XXXXXX")"
-temporary_zip="$temporary_dir/youtube-digest.zip"
-output_zip="$dist_dir/youtube-digest-v$version.zip"
+temporary_dir="$(mktemp -d "$dist_dir/.video-digest-package.XXXXXX")"
+temporary_zip="$temporary_dir/video-digest.zip"
+output_zip="$dist_dir/video-digest-v$version.zip"
 
 cleanup() {
   if [[ -f "$temporary_zip" ]]; then

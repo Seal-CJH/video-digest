@@ -51,3 +51,186 @@ test("the Explain tooltip preserves selection and contains pointer events", () =
     /\.addEventListener\("click", async \(event\) => \{\s+event\.preventDefault\(\);\s+event\.stopPropagation\(\);/,
   );
 });
+
+const vm = require("node:vm");
+
+function loadInteractionHandlers(globals = {}) {
+  const sandbox = vm.createContext({
+    document: { addEventListener() {} },
+    chrome: { tabs: { onUpdated: { addListener() {} } } },
+    ...globals,
+  });
+  vm.runInContext(source, sandbox);
+  return sandbox;
+}
+
+test("one shared passage toolbar waits for hover, follows its row, and reads a finished translation on click", async () => {
+  const element = (extras = {}) => {
+    const handlers = new Map();
+    return {
+      style: {}, dataset: {}, setAttribute() {}, contains() { return false; },
+      addEventListener: (name, handler) => handlers.set(name, handler),
+      fire: (name, event = {}) => handlers.get(name)(event),
+      ...extras,
+    };
+  };
+  const time = element();
+  const addNote = element({ closest: () => addNote });
+  const explain = element();
+  const row = element({
+    dataset: { seconds: "12.5" }, closest: () => row,
+    classList: { add() {}, remove() {} }, querySelector: () => time,
+    getBoundingClientRect: () => ({ top: 130, bottom: 180, right: 335 }),
+  });
+  const list = element({ contains: (node) => node === row });
+  const viewport = element({ getBoundingClientRect: () => ({ top: 90, bottom: 500 }) });
+  const toolbar = element({
+    contains: (node) => node === addNote,
+    querySelector: (selector) => selector === ".selection-note-btn" ? addNote : explain,
+    getBoundingClientRect: () => ({ height: 28, width: 90 }),
+  });
+  const timers = new Map();
+  let timerId = 0;
+  const document = element({
+    createElement: () => toolbar, querySelector: () => null, body: { appendChild() {} },
+    getElementById: (id) => id === "transcriptList" ? list : viewport,
+  });
+  const app = loadInteractionHandlers({
+    document,
+    setTimeout(callback, delay) { timers.set(++timerId, { callback, delay }); return timerId; },
+    clearTimeout(id) { timers.delete(id); },
+    window: element({ innerWidth: 360, getSelection: () => ({ rangeCount: 0 }) }),
+  });
+  const notes = [];
+  let text = "Original line.";
+  app.transcriptRowText = () => text;
+  app.openExcerptNote = (note) => notes.push(note);
+  vm.runInContext('digestState = "results"; activePanelTab = "transcript";', app);
+  app.setupExplainFeature();
+  const move = () => list.fire("pointermove", { target: row, pointerType: "mouse", buttons: 0 });
+  const click = () => toolbar.fire("click", { target: addNote, preventDefault() {}, stopPropagation() {} });
+
+  move();
+  assert.equal(toolbar.hidden, true);
+  assert.equal(timers.get(timerId).delay, 350);
+  viewport.fire("scroll");
+  assert.equal(timers.size, 0);
+  move();
+  timers.get(timerId).callback();
+  assert.equal(toolbar.hidden, false);
+  assert.equal(toolbar.dataset.mode, "passage");
+  assert.equal(explain.hidden, true);
+  list.fire("pointerleave", { relatedTarget: null });
+  toolbar.fire("pointerenter");
+  assert.equal(timers.size, 0);
+  text += "\n对应的译文。";
+  await click();
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].text, text);
+  assert.equal(notes[0].seconds, 12.5);
+  assert.equal(notes[0].trigger, time);
+  assert.equal(toolbar.hidden, true);
+
+  move();
+  app.hideTranscriptActions();
+  assert.equal(timers.size, 0, "switching videos or transcript modes cancels a delayed hover");
+  text = "";
+  move();
+  timers.get(timerId).callback();
+  assert.equal(toolbar.hidden, true, "pending-only translations have no passage to capture");
+  text = "完成翻译";
+  vm.runInContext("transcriptActions", app).refreshTranslation(row);
+  assert.equal(toolbar.hidden, false);
+  await click();
+  assert.equal(notes[1].text, text);
+});
+
+test("touching caption text opens actions, while the timestamp and ordinary mouse clicks seek", () => {
+  const app = loadInteractionHandlers({ window: { getSelection: () => ({ rangeCount: 0 }) } });
+  const rows = [];
+  const times = [];
+  app.openPassage = (row) => rows.push(row);
+  app.seekTo = (seconds) => times.push(seconds);
+  vm.runInContext("transcriptActions = { showPassage: openPassage };", app);
+  const row = {};
+  const tap = { currentTarget: row, pointerType: "touch", target: { closest: () => null } };
+  app.seekFromTranscriptEntryClick(tap, 20);
+  app.seekFromTranscriptEntryClick({ ...tap, target: { closest: () => ({}) } }, 20);
+  app.seekFromTranscriptEntryClick({ ...tap, pointerType: "mouse" }, 45);
+  assert.deepEqual(rows, [row]);
+  assert.deepEqual(times, [20, 45]);
+});
+
+test("multi-row excerpts use the first selected caption's time and exclude control-only rows", () => {
+  const app = loadInteractionHandlers({ Node: { ELEMENT_NODE: 1 } });
+  const rows = ["", "end of first caption", "第二段"].map((text, index) => ({
+    dataset: { seconds: String(index * 12) }, text, querySelector: () => buttons[index],
+  }));
+  const buttons = [{}, {}, {}];
+  rows.forEach((row, index) => { row.nextElementSibling = rows[index + 1]; });
+  const boundary = (row) => ({ nodeType: 3, parentElement: { closest: () => row } });
+  const startContainer = boundary(rows[0]);
+  const endContainer = boundary(rows[2]);
+  const list = { contains: (node) => node === startContainer || node === endContainer };
+  const range = { startContainer, endContainer, intersectsNode: () => true };
+  app.transcriptRowText = (row, clippedRange) => {
+    assert.equal(clippedRange, range);
+    return row.text;
+  };
+  const excerpt = app.selectedTranscriptExcerpt(list, range);
+  assert.equal(excerpt.seconds, 12);
+  assert.equal(excerpt.text, "end of first caption\n第二段");
+  assert.equal(excerpt.trigger, buttons[1]);
+  assert.equal(app.selectedTranscriptExcerpt(list, { ...range, endContainer: {} }), null);
+  assert.equal(app.selectedTranscriptExcerpt(list, { ...range, collapsed: true }), null);
+});
+
+test("a late explanation cannot replace a newer selection or reappear after a video switch", async () => {
+  const requests = [];
+  const modals = [];
+  const app = loadInteractionHandlers({
+    chrome: {
+      tabs: { onUpdated: { addListener() {} } },
+      runtime: {
+        sendMessage: () => new Promise((resolve, reject) => requests.push({ resolve, reject })),
+      },
+    },
+    document: {
+      addEventListener() {},
+      getElementById: (id) => id === "videoInfo" ? { style: {} } : null,
+      createElement() {
+        const modal = {
+          content: { innerHTML: "Loading" },
+          isConnected: false,
+          addEventListener() {},
+          remove() { this.isConnected = false; },
+          querySelector(selector) {
+            if (selector === ".explain-modal-content") return this.content;
+            return { addEventListener: (_, callback) => { this.close = callback; } };
+          },
+        };
+        return modal;
+      },
+      body: { appendChild(modal) { modal.isConnected = true; modals.push(modal); } },
+    },
+  });
+  app.escapeHtml = String;
+  app.showState = () => {};
+  const first = app.showExplanation("First passage");
+  modals[0].close();
+  const second = app.showExplanation("Second passage");
+  requests[0].resolve({ success: true, explanation: "Stale explanation" });
+  await first;
+  assert.equal(modals[0].content.innerHTML, "Loading");
+  assert.equal(modals[1].content.innerHTML, "Loading");
+
+  await app.startDigest(null, null);
+  assert.equal(modals[1].isConnected, false);
+  const third = app.showExplanation("Passage from a different video");
+  requests[1].reject(new Error("Stale provider error"));
+  await second;
+  assert.equal(modals[2].content.innerHTML, "Loading");
+  requests[2].resolve({ success: true, explanation: "Current explanation" });
+  await third;
+  assert.match(modals[2].content.innerHTML, /Current explanation/);
+});

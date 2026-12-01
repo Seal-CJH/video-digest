@@ -1,0 +1,39 @@
+:root {
+  color-scheme: light;
+  font: 14px/1.4 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #2e2a24;
+  background: #fff;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { padding: 14px 16px; }
+header, footer, .source-line, #confirm div { display: flex; align-items: center; gap: 8px; }
+header { justify-content: space-between; }
+h1 { font-size: 17px; letter-spacing: -.025em; margin: 0; }
+button, input, textarea { font: inherit; }
+button { color: inherit; cursor: pointer; border: 1px solid #ddd4c4; background: #fff; border-radius: 7px; padding: 5px 12px; }
+#close { border: 0; font-size: 23px; line-height: 1; padding: 1px 6px 3px; color: #6b6258; }
+button:hover { background: #f7f3ec; }
+button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid #b25742; outline-offset: 1px; }
+.source { margin: 9px 0 12px; padding: 7px 10px; background: #fbf8f2; border-left: 2px solid #c8674f; border-radius: 0 5px 5px 0; }
+.source-line { margin: 0; font-size: 11px; color: #6b6258; }
+#time { color: #9b4c39; font-variant-numeric: tabular-nums; flex: none; }
+#source-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+blockquote { margin: 2px 0 0; font-size: 13px; overflow-wrap: anywhere; max-height: 3.8em; overflow: auto; }
+label { display: block; font-size: 12px; font-weight: 600; margin: 9px 0 4px; }
+label span { color: #6b6258; font-weight: 400; }
+textarea, input { width: 100%; min-width: 0; display: block; border: 1px solid #cfc7bb; border-radius: 7px; padding: 7px 9px; color: inherit; background: #fff; }
+textarea { resize: vertical; min-height: 52px; }
+footer, #confirm div { justify-content: flex-end; margin-top: 10px; }
+.primary { background: #a64f3b; color: #fff; border-color: #a64f3b; font-weight: 600; padding-inline: 17px; }
+.primary:hover { background: #934532; }
+button:disabled { cursor: default; opacity: .55; }
+#status { color: #914330; font-size: 12px; margin: 8px 0 0; }
+#status:empty { display: none; }
+.frame-option { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+#attach-frame { flex: none; width: 15px; height: 15px; margin: 0; accent-color: #a64f3b; }
+#frame-time { font-variant-numeric: tabular-nums; }
+#frame-preview { display: block; max-width: 100%; max-height: 108px; margin: 5px auto 0; border-radius: 4px; }
+#frame-error { margin: 6px 0; color: #755543; font-size: 12px; }
+#confirm { font-size: 12px; margin-top: 10px; }
+[hidden] { display: none !important; }

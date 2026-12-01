@@ -137,9 +137,10 @@ function createHarness() {
 
   const context = vm.createContext({
     console,
+    YTD_SETTINGS: require("../settings.js"),
     document,
     window: {
-      location: { pathname: "/watch" },
+      location: { href: "https://www.youtube.com/watch?v=abcdefghijk" },
       addEventListener(type, listener) {
         windowListeners[type] = listener;
       },

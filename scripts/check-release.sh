@@ -27,8 +27,17 @@ fail() {
 public_allowlist=(
   "manifest.json"
   "background.js"
+  "bilibili-transcript.js"
   "settings.js"
   "content.js"
+  "digest-cache.js"
+  "note-card.html"
+  "note-card.css"
+  "note-card.js"
+  "note-topic-input.js"
+  "note-topics.js"
+  "notes-markdown.js"
+  "zip-store.js"
   "sidepanel.html"
   "sidepanel.css"
   "sidepanel.js"
@@ -227,7 +236,7 @@ for file in "${javascript_files[@]}"; do
 done
 
 if compgen -G "tests/*.test.js" >/dev/null; then
-  node --test tests/*.test.js
+  node --test tests/*.test.js >&2
 fi
 
 if ((${#javascript_files[@]} > 0)); then
