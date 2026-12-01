@@ -53,6 +53,7 @@
             id="supadataApiKey"
             name="supadataApiKey"
             type="password"
+            disabled
             autocomplete="off"
             spellcheck="false"
             placeholder="Paste your Supadata key"
@@ -93,6 +94,7 @@
             id="aiApiKey"
             name="aiApiKey"
             type="password"
+            disabled
             autocomplete="off"
             spellcheck="false"
             placeholder="Paste your DeepSeek key"
@@ -119,7 +121,7 @@
         </section>
 
         <div class="form-actions">
-          <button class="primary" type="submit" data-i18n="saveSettings">
+          <button id="saveKeysBtn" class="primary" type="submit" data-i18n="saveSettings" disabled>
             Save settings
           </button>
           <span id="saveStatus" role="status" aria-live="polite"></span>

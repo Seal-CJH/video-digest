@@ -1,6 +1,6 @@
 {
   "name": "video-digest",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "private": true,
   "description": "A fork of Zara Zhang's YouTube Digest with Bilibili subtitles, timestamped notes with screenshots, and Markdown export.",
   "license": "MIT",

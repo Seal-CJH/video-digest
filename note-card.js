@@ -35,7 +35,8 @@ async function readCapture(cmd) {
     document.getElementById("time").textContent = note.timestamp;
     document.getElementById("source-title").textContent = note.videoTitle;
     document.getElementById("excerpt").textContent = note.text || note.rawText || "";
-    screenshot = result.screenshot || null;
+    screenshot = typeof result.screenshot === "string" && result.screenshot.startsWith("data:image/jpeg;base64,")
+      ? result.screenshot : null;
     screenshotSeconds = result.screenshotSeconds;
     document.getElementById("frame-choice").hidden = !screenshot;
     const frameError = document.getElementById("frame-error");
@@ -50,10 +51,7 @@ async function readCapture(cmd) {
     // Typing can start before the transcript request finishes.
     if (!thoughts.value) thoughts.value = note.annotation || "";
     topicInput.apply(note);
-    if (!note.topic && !note.topicSource) {
-      // Classification may finish between capture and the iframe opening.
-      chrome.storage.local.get("ytd_notes").then(({ ytd_notes }) => refreshAutoTopic(ytd_notes)).catch(() => {});
-    }
+    if (!note.topic && !note.topicSource) void refreshAutoTopic();
     save.disabled = false;
     if (document.activeElement === topic) void loadTopics();
   } catch (error) {
@@ -68,16 +66,16 @@ function updatePreview() {
 }
 attachFrame.addEventListener("change", updatePreview);
 
-function refreshAutoTopic(notes) {
+async function refreshAutoTopic() {
   if (!note) return;
-  const stored = notes?.find(item => item.id === note.id);
-  if (stored?.topicSource !== "auto" && stored?.topicSource !== "unclassified") return;
-  note = { ...note, topic: stored.topic, topicSource: stored.topicSource };
+  const result = await chrome.runtime.sendMessage({ action: "getNoteTopic", session }).catch(() => null);
+  if (result?.topicSource !== "auto" && result?.topicSource !== "unclassified") return;
+  note = { ...note, topic: result.topic, topicSource: result.topicSource };
   topicInput.apply(note);
 }
 
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && changes.ytd_notes) refreshAutoTopic(changes.ytd_notes.newValue);
+chrome.runtime.onMessage.addListener((message, sender) => {
+  if (sender.id === chrome.runtime.id && message.action === "noteTopicsChanged") void refreshAutoTopic();
 });
 
 function modified() {
@@ -132,7 +130,7 @@ form.addEventListener("submit", async (event) => {
     const annotation = thoughts.value.trim();
     const newTopic = topic.value.trim();
     const result = await chrome.runtime.sendMessage({
-      action: "updateNote", noteId: note.id, annotation, topic: newTopic, topicEdited: topicInput.edited,
+      action: "updateNote", session, annotation, topic: newTopic, topicEdited: topicInput.edited,
       previous: { annotation: note.annotation || "", topic: note.topic || "" },
       ...(attachFrame.checked && screenshot && { screenshot, screenshotSeconds }),
     });
@@ -172,11 +170,10 @@ async function loadTopics() {
   if (!note || requestedTopics) return;
   requestedTopics = true;
   try {
-    const result = await chrome.runtime.sendMessage({ action: "getNotes" });
+    const result = await chrome.runtime.sendMessage({ action: "getNoteTopics", session });
     if (!result?.success) throw new Error();
-    const topics = new Set((result?.notes || []).map((item) => item.topic).filter(Boolean));
     const suggestions = document.getElementById("topics");
-    for (const value of topics) suggestions.append(new Option(value));
+    for (const value of result.topics) suggestions.append(new Option(value));
   } catch {
     requestedTopics = false;
   }
@@ -197,11 +194,13 @@ form.addEventListener("input", () => {
 
 window.addEventListener("message", (event) => {
   const token = event.data?.session;
+  const draftId = event.data?.draftId;
   if (session || event.source !== parent || !["https://www.youtube.com", "https://www.bilibili.com"].includes(event.origin) ||
       event.data?.type !== "ytd-open-note" || typeof token !== "string" ||
-      !/^[0-9a-f-]{36}$/i.test(token)) return;
+      !/^[0-9a-f-]{36}$/i.test(token) || typeof draftId !== "string" ||
+      !/^[0-9a-f-]{36}$/i.test(draftId) || draftId === token) return;
   session = token;
-  draftKey = "ytd-note-draft-" + token;
+  draftKey = "ytd-note-draft-" + draftId;
   try {
     const draft = JSON.parse(sessionStorage.getItem(draftKey));
     if (draft && typeof draft.thoughts === "string" && typeof draft.topic === "string") {

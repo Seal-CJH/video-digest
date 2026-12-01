@@ -24,7 +24,7 @@ test("manifest uses minimized install-time permissions", () => {
     assert.ok(manifest.host_permissions.includes("https://" + host + "/*"));
   }
   assert.ok(manifest.host_permissions.includes("https://i0.hdslb.com/bfs/subtitle/*"));
-  assert.equal(manifest.version, "1.6.0");
+  assert.equal(manifest.version, "1.6.1");
 });
 
 test("release copy documents current scope without em dashes", () => {

@@ -19,6 +19,19 @@ Zara built the YouTube learning workflow, including timestamped transcripts, bil
 
 Video Digest is a bring-your-own-key project installed locally from GitHub. It is not available through the Chrome Web Store, does not include API credits, and does not run a developer-operated server.
 
+## From a video frame to a study note
+
+At **0:42** in a lesson on Kepler's second law, the diagram shows two equal areas at opposite ends of an orbit. Press **N**, select **Attach screenshot**, then write the question you want to answer when you revisit the frame.
+
+![The Video Digest note editor at 0:42, with the orbital diagram attached, a personal annotation, and a topic.](docs/media/player-note-with-frame.png)
+
+| Find the passage | Bring notes into Obsidian |
+| --- | --- |
+| ![Bilibili part two with its own Chinese subtitle track and clickable timestamps.](docs/media/bilibili-part-transcript.png) | ![All Notes showing timestamped excerpts from two lessons under one topic, with Export .zip available.](docs/media/cross-video-topic-export.png) |
+| In **Transcript**, click **0:32** to return to the passage that explains why the planet moves faster near the Sun. | In **Notes → All Notes**, select a topic and click **Export .zip**. The archive contains the Markdown and the attached image. |
+
+These screenshots show the installed extension using an original sample lesson and example notes.
+
 ## Install with your coding agent
 
 You do not need to understand the code or use the command line. Send this message to your coding agent:
@@ -42,7 +55,7 @@ Never paste an API key into an AI chat, source file, screenshot, or public messa
 If you prefer to do it yourself:
 
 1. Open [github.com/Seal-CJH/video-digest](https://github.com/Seal-CJH/video-digest).
-2. Open **Releases**, choose the latest Video Digest release, and download `video-digest-v1.6.0.zip` under **Assets** (the version number changes with each release).
+2. Open **Releases**, choose the latest Video Digest release, and download `video-digest-v1.6.1.zip` under **Assets** (the version number changes with each release).
 3. Choose a permanent folder and unzip the project there. Optional suggestions are `~/Documents/video-digest` on macOS or Linux, or `%USERPROFILE%\Documents\video-digest` on Windows. You may use a different folder.
 4. In Chrome, open `chrome://extensions`.
 5. Turn on **Developer mode**.

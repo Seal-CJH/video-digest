@@ -49,7 +49,8 @@ Those services process data under their own terms, privacy policies, retention p
 
 Video Digest uses Chrome's local extension storage, not a Video Digest cloud service.
 
-- Supadata and DeepSeek settings and API keys remain on the device in Chrome's extension storage.
+- The installed Settings page stores API keys in this Chrome profile's local extension storage after Chrome restricts access to trusted extension contexts. The web preview accepts only a language preference and clears settings left by older previews on the same origin.
+- The extension sends each key in a request header to its provider's fixed HTTPS endpoint. These requests omit cookies and referrers and reject redirects. Provider error messages shown by the extension use local wording.
 - The extension keeps the most recent 100 notes. Deleting a note or replacing the oldest one also removes its attached screenshot.
 - Opening a player note captures the current video frame in memory. Selecting **Attach screenshot** and saving adds a JPEG to that note in local extension storage. Screenshots, personal annotations, and manually entered topic names stay on your device. The AI features receive text only.
 - A text-only export creates a local Markdown file. An export with screenshots creates a ZIP containing the Markdown and image files. You choose where to keep or sync the exported files.

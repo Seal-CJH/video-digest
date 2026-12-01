@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Video Digest",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "minimum_chrome_version": "116",
   "description": "A fork of Zara Zhang's YouTube Digest with Bilibili subtitles, timestamped notes with screenshots, and Markdown export.",
   "homepage_url": "https://github.com/Seal-CJH/video-digest",

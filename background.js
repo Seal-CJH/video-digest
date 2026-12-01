@@ -28,13 +28,14 @@ const debugLog = (...args) => {
 
 // Prevent the YouTube content script from reading API keys or cached data.
 // Side panel, options, and service-worker contexts remain trusted.
-chrome.storage.local
+const privateStorageReady = chrome.storage.local
   .setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" })
-  .catch((error) =>
-    console.warn("[Video Digest] Could not restrict storage access:", error),
-  );
+  .then(() => true, () => false);
 
 async function getSettings() {
+  if (!await privateStorageReady) {
+    throw new Error("Could not restrict access to local settings. Reload the extension.");
+  }
   const stored = await chrome.storage.local.get(YTD_SETTINGS.STORAGE_KEY);
   return YTD_SETTINGS.normalize(stored[YTD_SETTINGS.STORAGE_KEY]);
 }
@@ -128,6 +129,9 @@ async function requestAiCompletion({
       YTD_SETTINGS.chatCompletionsUrl(),
       {
         method: "POST",
+        redirect: "error",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${settings.aiApiKey}`,
@@ -140,26 +144,27 @@ async function requestAiCompletion({
     // may then send blank-line body chunks while a non-streaming request queues.
     resetIdleTimeout();
 
-    const data = await readBoundedAiResponse(response, resetIdleTimeout);
     if (!response.ok) {
-      const errorData = data && typeof data === "object" ? data : {};
-      const error = new Error(
-        errorData.error?.message ||
-          errorData.message ||
-          `DeepSeek error: ${response.status}`,
-      );
+      void response.body?.cancel?.().catch(() => {});
+      const description = {
+        401: "DeepSeek rejected the API key. Check Settings.",
+        402: "DeepSeek reports insufficient balance. Check your provider account.",
+        403: "DeepSeek denied this request. Check your key and account permissions.",
+        429: "DeepSeek rate-limited this request. Try again shortly.",
+      };
+      const error = new Error(description[response.status] || `DeepSeek request failed (HTTP ${response.status}).`);
       error.status = response.status;
       throw error;
     }
-
-    const text = data.choices?.[0]?.message?.content;
+    const data = await readBoundedAiResponse(response, resetIdleTimeout);
+    const text = data?.choices?.[0]?.message?.content;
     if (typeof text !== "string" || !text.trim()) {
       const error = new Error("DeepSeek returned an empty response.");
       error.code = "EMPTY_AI_RESPONSE";
       throw error;
     }
 
-    return { text, settings };
+    return { text };
   } catch (error) {
     if (timeoutKind === "idle") {
       const timeoutError = new Error(
@@ -175,6 +180,8 @@ async function requestAiCompletion({
       timeoutError.code = "AI_HARD_TIMEOUT";
       throw timeoutError;
     }
+    if (error.name === "SyntaxError") throw new Error("DeepSeek returned an unreadable response.");
+    if (error.name === "TypeError") throw new Error("Could not complete the request to DeepSeek.");
     throw error;
   } finally {
     clearTimeout(idleTimeoutId);
@@ -285,6 +292,26 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
  * This is like a switchboard — different "actions" trigger different handlers.
  */
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  const page = sender.id === chrome.runtime.id && sender.url?.split(/[?#]/)[0];
+  const isPanel = page === chrome.runtime.getURL("sidepanel.html");
+  const isCard = page === chrome.runtime.getURL("note-card.html") && sender.frameId > 0 &&
+    Number.isInteger(sender.tab?.id) && YTD_SETTINGS.getWatchVideoId(sender.tab.url);
+  if (isCard && ["playerCardCommand", "updateNote", "getNoteTopic", "getNoteTopics"].includes(message.action)) {
+    handlePlayerCardMessage(message, sender.tab.id).then(sendResponse)
+      .catch(error => sendResponse({ success: false, error: error.message }));
+    return true;
+  }
+
+  const isPlayer = page && sender.frameId === 0 && Number.isInteger(sender.tab?.id) &&
+    YTD_SETTINGS.getWatchVideoId(sender.tab.url) && new URL(page).origin === new URL(sender.tab.url).origin;
+  const playerAction = isPlayer && (message.action === "openSidePanel" ||
+    (message.action === "saveNote" && isCaptureId(message.captureId) &&
+      message.videoId === YTD_SETTINGS.getWatchVideoId(sender.tab.url)));
+  if ((!isPanel && !playerAction) || (isPanel && message.tabId !== undefined &&
+      String(message.tabId) !== new URL(sender.url).searchParams.get("tabId"))) {
+    sendResponse({ success: false, error: "This action is unavailable from this page." });
+    return false;
+  }
   // We need to return true to indicate we'll respond asynchronously
   if (message.action === "fetchTranscript") {
     handleFetchTranscript(message.videoId, message.videoTitle, message.channelName)
@@ -312,26 +339,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.action === "playerCardCommand") {
-    const tabId = sender.tab?.id;
-    const isCard = sender.id === chrome.runtime.id && sender.frameId > 0 &&
-      sender.url?.split("#")[0] === chrome.runtime.getURL("note-card.html");
-    if (!isCard || !Number.isInteger(tabId) || !["read", "retry", "close"].includes(message.cmd) ||
-        !isCaptureId(message.session)) {
-      sendResponse({ success: false, error: "This note card is unavailable." });
-      return false;
-    }
-    chrome.tabs.sendMessage(tabId, {
-      action: "playerCardCommand", cmd: message.cmd, session: message.session,
-    }, { frameId: 0 }).then(sendResponse).catch(() =>
-      sendResponse({ success: false, error: "The video page has changed. Reopen the note card." }),
-    );
-    return true;
-  }
-
   if (message.action === "saveNote") {
     // Save a note at the current timestamp
-    handleSaveNote(message)
+    handleSaveNote(message, isPlayer ? sender.tab.id : undefined)
+      .then(result => {
+        if (!isPlayer || !result.success) return result;
+        const { id, videoTitle, timestamp, timestampedUrl, text } = result.note;
+        return { success: true, note: { id, videoTitle, timestamp, timestampedUrl, text } };
+      })
       .then(sendResponse)
       .catch((err) => sendResponse({ success: false, error: err.message }));
     return true;
@@ -346,10 +361,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.action === "updateNote") {
-    if (message.screenshot !== undefined && !isNotePage(sender)) {
-      sendResponse({ success: false, error: "Open the note editor to save a screenshot." });
-      return false;
-    }
     handleUpdateNote(message)
       .then(sendResponse)
       .catch((err) => sendResponse({ success: false, error: err.message }));
@@ -357,10 +368,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.action === "getNoteScreenshot") {
-    if (!isNotePage(sender)) {
-      sendResponse({ success: false, error: "Open Notes to view this screenshot." });
-      return false;
-    }
     const key = "ytd_screenshot_" + message.noteId;
     chrome.storage.local.get(key).then((stored) => {
       if (!stored[key]) throw new Error("This screenshot is no longer available.");
@@ -428,13 +435,42 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  sendResponse({ success: false, error: "Unknown action." });
+  return false;
 });
 
-function isNotePage(sender) {
-  if (sender.id !== chrome.runtime.id || !sender.url) return false;
-  const page = sender.url.split(/[?#]/)[0];
-  return page === chrome.runtime.getURL("sidepanel.html") || page === chrome.runtime.getURL("note-card.html");
+async function handlePlayerCardMessage(message, tabId) {
+  const cmd = message.action === "playerCardCommand" ? message.cmd : "identify";
+  if (!isCaptureId(message.session) ||
+      (message.action === "playerCardCommand" && !["read", "retry", "close"].includes(cmd))) {
+    throw new Error("This note card is unavailable.");
+  }
+  // The top frame holds the live editor session, even after the worker restarts.
+  const capture = await chrome.tabs.sendMessage(tabId, {
+    action: "playerCardCommand", cmd, session: message.session,
+  }, { frameId: 0 });
+  if (!capture?.success || cmd === "close") return capture;
+  const noteId = cmd === "identify" ? capture.noteId : capture.note?.id;
+  const { ytd_notes: notes = [] } = await chrome.storage.local.get("ytd_notes");
+  const note = notes.find(item => item.id === noteId && item.playerTabId === tabId);
+  if (!note) throw new Error("This note is no longer available.");
+  if (message.action === "getNoteTopic") {
+    return { success: true, topic: note.topic, topicSource: note.topicSource };
+  }
+  if (message.action === "getNoteTopics") return { success: true, topics: topicNames(notes) };
+  if (message.action === "updateNote") {
+    return handleUpdateNote({ ...message, noteId }, tabId);
+  }
+  return { ...capture, note };
 }
+
+// Only the worker and full notebook need the storage change payload. Wake any
+// open player cards with a content-free signal so each can request its own topic.
+chrome.storage.onChanged?.addListener((changes, area) => {
+  if (area === "local" && changes.ytd_notes) {
+    chrome.runtime.sendMessage({ action: "noteTopicsChanged" }).catch(() => {});
+  }
+});
 
 /**
  * Reads the current video's full details straight from YouTube's player.
@@ -553,6 +589,9 @@ async function fetchTranscript(videoId) {
     // Make the API request
     const response = await fetch(apiUrl.toString(), {
       method: "GET",
+      redirect: "error",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
       headers: {
         "x-api-key": settings.supadataApiKey,
       },
@@ -574,7 +613,6 @@ async function fetchTranscript(videoId) {
     }
 
     if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}));
       if (response.status === 401) {
         return {
           success: false,
@@ -597,14 +635,14 @@ async function fetchTranscript(videoId) {
             "Supadata rate limit reached. Please wait a minute and try again.",
         };
       }
-      throw new Error(
-        errorData.message || `Supadata API error: ${response.status}`,
-      );
+      throw new Error(`Supadata request failed (HTTP ${response.status}).`);
     }
 
     return parseTranscript(await response.json());
   } catch (error) {
-    console.error("Transcript fetch error:", error);
+    if (error.name === "SyntaxError" || error.name === "TypeError") {
+      return { success: false, error: "Could not read the transcript from Supadata." };
+    }
     return {
       success: false,
       error: error.message || "Failed to fetch transcript",
@@ -660,6 +698,9 @@ async function pollTranscriptJob(jobId, supadataApiKey) {
     const response = await fetch(
       `https://api.supadata.ai/v1/transcript/${encodeURIComponent(jobId)}`,
       {
+        redirect: "error",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
         headers: { "x-api-key": supadataApiKey },
       },
     );
@@ -720,7 +761,11 @@ function parseLooseJson(text) {
     // Most common LLM slip: a trailing comma right before a } or ].
     // e.g. ["a", "b", ]  ->  ["a", "b" ]
     const repaired = cleaned.replace(/,(\s*[}\]])/g, "$1");
-    return JSON.parse(repaired);
+    try {
+      return JSON.parse(repaired);
+    } catch {
+      throw new Error("The provider returned unreadable JSON.");
+    }
   }
 }
 
@@ -1023,7 +1068,7 @@ function noteLocation(videoId, seconds) {
 async function handleSaveNote({
   videoId, timestamp, videoTitle, channelName, quoteText, captureId,
   visibleCaption, visibleCaptionTimestamp, playbackSeconds,
-}) {
+}, playerTabId) {
   try {
     YTD_SETTINGS.canonicalVideoUrl(videoId);
     const bilibili = YTD_SETTINGS.isBilibiliVideoId(videoId);
@@ -1033,14 +1078,18 @@ async function handleSaveNote({
       // A retry can arrive after the note was written but its reply was lost.
       const { ytd_notes } = await chrome.storage.local.get("ytd_notes");
       const existing = ytd_notes?.find(note => note.id === id && note.videoId === videoId);
-      if (existing) return { success: true, note: existing };
+      if (existing) {
+        if (playerTabId !== undefined && existing.playerTabId !== playerTabId) throw new Error("This capture belongs to another editor.");
+        return { success: true, note: existing };
+      }
     }
     let seconds = Number.isFinite(timestamp) ? Math.max(0, Math.floor(timestamp)) : 0;
-    let text = typeof quoteText === "string" ? quoteText.trim() : "";
+    // Quote selections come from the panel. The player supplies only the visible caption.
+    let text = playerTabId === undefined && typeof quoteText === "string" ? quoteText.trim() : "";
     let context;
 
     if (!text) {
-      const caption = typeof visibleCaption === "string" ? visibleCaption.trim() : "";
+      const caption = typeof visibleCaption === "string" ? visibleCaption.slice(0, 3000).trim() : "";
       // When the player already provided words, only consult the local cache.
       // Otherwise the normal transcript path reuses cached or in-flight work.
       const result = bilibili || caption
@@ -1081,6 +1130,7 @@ async function handleSaveNote({
 
     const note = {
       id,
+      ...(playerTabId !== undefined && { playerTabId }),
       videoId,
       videoTitle: typeof videoTitle === "string" ? videoTitle.slice(0, 500) : "Untitled Video",
       channelName: typeof channelName === "string" ? channelName.slice(0, 300) : "",
@@ -1245,12 +1295,14 @@ async function saveNoteToStorage(note) {
       if (topic) Object.assign(note, { topic, topicSource: "auto" });
       return [note, ...notes].slice(0, 100);
     }
-    if (existing.videoId !== note.videoId) throw new Error("This capture belongs to another video.");
+    if (existing.videoId !== note.videoId || existing.playerTabId !== note.playerTabId) {
+      throw new Error("This capture belongs to another editor.");
+    }
   });
   return existing || note;
 }
 
-async function handleUpdateNote({ noteId, annotation, topic, previous, topicEdited, screenshot, screenshotSeconds }) {
+async function handleUpdateNote({ noteId, annotation, topic, previous, topicEdited, screenshot, screenshotSeconds }, playerTabId) {
   let updated;
   const attachments = {};
   if (screenshot !== undefined) {
@@ -1263,7 +1315,9 @@ async function handleUpdateNote({ noteId, annotation, topic, previous, topicEdit
   }
   await changeStoredNotes((notes) => {
     const note = notes.find((item) => item.id === noteId);
-    if (!note) throw new Error("This note has been deleted.");
+    if (!note || (playerTabId !== undefined && note.playerTabId !== playerTabId)) {
+      throw new Error("This note is no longer available.");
+    }
     const label = topic.trim().replace(/\s+/g, " ").normalize("NFC");
     const thoughts = annotation.trim();
     const editTopic = topicEdited ?? (label !== previous.topic);

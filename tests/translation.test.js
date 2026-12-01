@@ -66,6 +66,7 @@ function loadBackgroundHelpers({
     aiModel: "deepseek-v4-flash",
   },
   fetchImpl = fetch,
+  setAccessLevel = () => Promise.resolve(),
   setTimeoutImpl = () => 0,
   clearTimeoutImpl = () => {},
 } = {}) {
@@ -83,7 +84,7 @@ function loadBackgroundHelpers({
     chrome: {
       storage: {
         local: {
-          setAccessLevel: () => Promise.resolve(),
+          setAccessLevel,
           get: async () => ({ ytd_settings: settings }),
         },
       },
@@ -101,16 +102,60 @@ function loadBackgroundHelpers({
       },
       tabs: { onUpdated: listeners, onActivated: listeners },
     },
-    YTD_SETTINGS: {
-      STORAGE_KEY: "ytd_settings",
-      normalize: (value) => value,
-      chatCompletionsUrl: (baseUrl) => `${baseUrl}/chat/completions`,
-    },
+    YTD_SETTINGS: require("../settings.js"),
   };
   sandbox.globalThis = sandbox;
   vm.runInNewContext(read("background.js"), sandbox);
-  return sandbox.__YTD_TRANSLATION_TESTING__;
+  return { ...sandbox.__YTD_TRANSLATION_TESTING__, fetchTranscript: sandbox.fetchTranscript };
 }
+
+test("private settings must be available before using a provider", async () => {
+  let calls = 0;
+  const worker = loadBackgroundHelpers({
+    setAccessLevel: async () => { throw new Error("Storage unavailable"); },
+    fetchImpl: async () => { calls++; },
+  });
+  const result = await worker.callAiTranslation("Translate.", "Lesson.");
+  assert.equal(result.success, false);
+  assert.match(result.error, /restrict access/);
+  assert.equal(calls, 0);
+});
+
+test("both Supadata requests keep credentials at the configured endpoint", async () => {
+  const calls = [];
+  const worker = loadBackgroundHelpers({
+    settings: { supadataApiKey: "fixture" },
+    setTimeoutImpl: callback => setTimeout(callback, 0),
+    fetchImpl: async (url, options) => {
+      calls.push({ url: new URL(url), options });
+      if (calls.length === 1) return Response.json({ jobId: "lecture" }, { status: 202 });
+      return Response.json({ status: "completed", content: [{ text: "A lesson." }] });
+    },
+  });
+  assert.equal((await worker.fetchTranscript("example01")).success, true);
+  assert.deepEqual(calls.map(call => call.url.pathname), ["/v1/transcript", "/v1/transcript/lecture"]);
+  for (const { url, options } of calls) {
+    assert.equal(url.origin, "https://api.supadata.ai");
+    assert.equal(options.headers["x-api-key"], "fixture");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.referrerPolicy, "no-referrer");
+  }
+});
+
+test("provider diagnostics omit remote error bodies", async () => {
+  const worker = loadBackgroundHelpers({
+    settings: { supadataApiKey: "fixture", aiApiKey: "fixture" },
+    fetchImpl: async () => Response.json({ message: "Private diagnostic text" }, { status: 503 }),
+  });
+  const ai = await worker.callAiTranslation("Translate.", "Lesson.");
+  const captions = await worker.fetchTranscript("example01");
+  for (const result of [ai, captions]) {
+    assert.equal(result.success, false);
+    assert.match(result.error, /503/);
+    assert.doesNotMatch(result.error, /Private diagnostic text/);
+  }
+});
 
 function createFakeTimers() {
   let nextId = 1;
@@ -332,7 +377,11 @@ test("background rejects unsupported language fallthrough and malformed batches"
 
 test("all AI product requests use DeepSeek non-thinking and JSON behavior", async () => {
   const deepSeekRequests = [];
-  const successfulFetch = (requests) => async (_url, options) => {
+  const successfulFetch = (requests) => async (url, options) => {
+    assert.equal(url, "https://api.deepseek.com/chat/completions");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.referrerPolicy, "no-referrer");
     requests.push(JSON.parse(options.body));
     return {
       ok: true,
@@ -351,6 +400,7 @@ test("all AI product requests use DeepSeek non-thinking and JSON behavior", asyn
     messages: [{ role: "user", content: "Hello." }],
   });
   assert.equal(deepSeekResult.text, "translated");
+  assert.deepEqual(Object.keys(deepSeekResult), ["text"]);
   assert.deepEqual(deepSeekRequests[0].thinking, { type: "disabled" });
   assert.deepEqual(deepSeekRequests[0].response_format, {
     type: "json_object",

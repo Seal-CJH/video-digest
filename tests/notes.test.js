@@ -9,6 +9,7 @@ const source = (name) => fs.readFileSync(path.join(__dirname, "..", name), "utf8
 const listener = { addListener() {} };
 const videoA = "tennis_A";
 const videoB = "tennis_B";
+const panelSender = { id: "digest", url: "chrome-extension://digest/sidepanel.html?tabId=13" };
 const legacy = {
   id: "note_1", videoId: videoA, videoTitle: "Contact point",
   timestampSeconds: 12, timestamp: "0:12", text: "Strike in front.",
@@ -35,6 +36,7 @@ function createWorker({
     action: { onClicked: listener },
     tabs: { onUpdated: listener, onActivated: listener },
     runtime: {
+      id: "digest", getURL: name => "chrome-extension://digest/" + name,
       onInstalled: listener, onStartup: listener,
       onMessage: { addListener(fn) { dispatch = fn; } },
     },
@@ -48,7 +50,7 @@ function createWorker({
   vm.runInContext(source("note-topics.js"), context);
   vm.runInContext(source("background.js"), context);
   prepare?.(context);
-  return (message, sender = {}) => new Promise((resolve) => dispatch(message, sender, resolve));
+  return (message, sender = panelSender) => new Promise((resolve) => dispatch(message, sender, resolve));
 }
 
 test("retries share one capture even during simultaneous writes and after the excerpt changes", async () => {
@@ -81,8 +83,8 @@ test("only an embedded note card can relay a command to the player in its own ta
     chrome.runtime.getURL = name => "chrome-extension://digest/" + name;
     chrome.tabs.sendMessage = async (...args) => { calls.push(structuredClone(args)); return { success: true }; };
   } });
-  const sender = { id: "digest", url, frameId: 9, tab: { id: 13 } };
-  const message = { action: "playerCardCommand", cmd: "read", session: webcrypto.randomUUID() };
+  const sender = { id: "digest", url, frameId: 9, tab: { id: 13, url: "https://www.youtube.com/watch?v=tennis_A" } };
+  const message = { action: "playerCardCommand", cmd: "close", session: webcrypto.randomUUID() };
   assert.equal((await send({ ...message, tabId: 99 }, sender)).success, true);
   assert.deepEqual(calls[0], [13, message, { frameId: 0 }]);
   for (const invalid of [{ url: "https://www.youtube.com/" }, { id: "other" }, { frameId: 0 }, { tab: {} }]) {
@@ -93,28 +95,53 @@ test("only an embedded note card can relay a command to the player in its own ta
   assert.equal(calls.length, 1);
 });
 
+test("notebook and provider requests belong to the panel, and a player capture belongs to its current video", async () => {
+  const send = createWorker();
+  const url = "https://www.youtube.com/watch?v=" + videoA;
+  const player = { id: "digest", url, tab: { id: 13, url }, frameId: 0 };
+  const card = { ...player, url: "chrome-extension://digest/note-card.html", frameId: 4 };
+  for (const sender of [player, card]) {
+    for (const action of ["getNotes", "getNoteScreenshot", "deleteNote", "fetchTranscript", "translateContent", "explainSelection"]) {
+      assert.equal((await send({ action }, sender)).success, false);
+    }
+  }
+  const capture = { action: "saveNote", videoId: videoB, captureId: webcrypto.randomUUID() };
+  assert.equal((await send(capture, player)).success, false);
+  assert.equal((await send({ action: "getVideoInfo", tabId: 42 }, panelSender)).success, false);
+  assert.ok((await send({ action: "getNotes" }, panelSender)).success);
+});
+
 test("a Bilibili frame and private annotation save together without a transcript or network request", async () => {
   const data = {};
+  const session = webcrypto.randomUUID();
+  const captureId = webcrypto.randomUUID();
   let requests = 0;
   let diskFull = true;
   const send = createWorker({ data, fetch() { requests++; throw Error("Offline"); }, prepare({ chrome }) {
     chrome.runtime.id = "digest";
     chrome.runtime.getURL = name => "chrome-extension://digest/" + name;
+    chrome.tabs.sendMessage = async (_tabId, message) => ({
+      success: message.session === session, noteId: "note_" + captureId, note: { id: "note_" + captureId },
+    });
     const set = chrome.storage.local.set;
     chrome.storage.local.set = async changes => {
       if (diskFull && changes.ytd_notes?.some(note => note.hasScreenshot)) throw Error("Storage quota exceeded");
       return set(changes);
     };
   } });
-  const sender = { id: "digest", url: "chrome-extension://digest/note-card.html" };
   const videoId = "bili:BV161TT6gE7L:p2";
-  const saved = await send({ action: "saveNote", videoId, timestamp: 52, videoTitle: "单板滑雪" });
+  const url = "https://www.bilibili.com/video/BV161TT6gE7L/?p=2";
+  const tab = { id: 13, url };
+  const sender = { id: "digest", url: "chrome-extension://digest/note-card.html", frameId: 5, tab };
+  const player = { id: "digest", url, frameId: 0, tab };
+  const saved = await send({ action: "saveNote", videoId, captureId,
+    timestamp: 52, videoTitle: "单板滑雪" }, player);
   assert.equal(saved.note.timestamp, "0:52");
   assert.equal(saved.note.text, "");
   assert.equal(requests, 0);
   const key = "ytd_screenshot_" + saved.note.id;
   const screenshot = "data:image/jpeg;base64,/9j/2Q==";
-  const update = { action: "updateNote", noteId: saved.note.id, previous: { annotation: "", topic: "" },
+  const update = { action: "updateNote", session, previous: { annotation: "", topic: "" },
     annotation: "Edge angle", topic: "Snowboarding", screenshot, screenshotSeconds: 55 };
   assert.equal((await send(update, { id: "digest", url: "https://www.bilibili.com/" })).success, false);
   assert.match((await send(update, sender)).error, /quota/);
@@ -130,8 +157,19 @@ test("a Bilibili frame and private annotation save together without a transcript
   assert.equal(sourceUrl.searchParams.get("p"), "2");
   assert.equal(sourceUrl.searchParams.get("t"), "55");
   assert.equal(data[key], screenshot);
+  assert.equal(JSON.stringify(data).includes(session), false);
+  assert.equal(Object.hasOwn(saved.note, "annotation"), false);
+  const cardNote = await send({ action: "playerCardCommand", cmd: "read", session }, sender);
+  assert.equal(cardNote.note.annotation, "Edge angle");
+  const labels = await send({ action: "getNoteTopics", session }, sender);
+  assert.deepEqual([...labels.topics], ["Snowboarding"]);
+  assert.equal(labels.notes, undefined);
+  const ownTopic = await send({ action: "getNoteTopic", session }, sender);
+  assert.equal(ownTopic.topic, "Snowboarding");
+  assert.equal((await send(update, { ...sender, tab: { ...tab, id: 2 } })).success, false);
+  assert.equal((await send({ ...update, session: webcrypto.randomUUID() }, sender)).success, false);
   const read = { action: "getNoteScreenshot", noteId: note.id };
-  assert.equal((await send(read)).success, false);
+  assert.equal((await send(read, player)).success, false);
   assert.equal((await send(read, { id: "digest", url: "chrome-extension://digest/sidepanel.html?tabId=2" })).dataUrl, screenshot);
   assert.equal(JSON.stringify((await send({ action: "getNotes" })).notes).includes("base64"), false);
   await send({ action: "deleteNote", noteId: note.id });
@@ -176,6 +214,7 @@ test("the note card keeps the captured frame optional and can save text when cap
     }
     const parent = {};
     const requests = [];
+    const draftKeys = [];
     const note = { ...legacy, topic: "Test", annotation: "" };
     const screenshot = "data:image/jpeg;base64,/9j/2Q==";
     const capture = mode === "unavailable"
@@ -183,19 +222,22 @@ test("the note card keeps the captured frame optional and can save text when cap
       : { screenshot, screenshotSeconds: 15 };
     const context = vm.createContext({
       parent, window: element("window"), document: { getElementById: element, addEventListener() {} },
-      sessionStorage: { getItem: () => null, removeItem() {} },
-      chrome: { storage: { onChanged: listener }, runtime: { async sendMessage(message) {
+      sessionStorage: { getItem(key) { draftKeys.push(key); return null; }, removeItem() {} },
+      chrome: { runtime: { onMessage: listener, async sendMessage(message) {
         requests.push(structuredClone(message));
         return message.cmd === "read" ? { success: true, note, ...capture } : { success: true };
       } } },
     });
     vm.runInContext(source("note-topic-input.js"), context);
     vm.runInContext(source("note-card.js"), context);
-    const event = { source: parent, data: { type: "ytd-open-note", session: webcrypto.randomUUID() } };
+    const event = { source: parent, data: {
+      type: "ytd-open-note", session: webcrypto.randomUUID(), draftId: webcrypto.randomUUID(),
+    } };
     context.window.message({ ...event, origin: "https://www.bilibili.com.example.org" });
     assert.equal(requests.length, 0);
     context.window.message({ ...event, origin: "https://www.bilibili.com" });
     await new Promise(setImmediate);
+    assert.deepEqual(draftKeys, ["ytd-note-draft-" + event.data.draftId]);
     assert.equal(element("frame-preview").hidden, true);
     assert.equal(element("frame-error").hidden, mode !== "unavailable");
     if (mode === "screenshot") {

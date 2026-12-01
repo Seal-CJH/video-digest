@@ -62,6 +62,7 @@ const YTD_OPTIONS = (() => {
       saving: "Saving…",
       saved: "Saved. Reopen Video Digest to use these settings.",
       saveFailed: "Could not save settings. Please try again.",
+      previewKeys: "To enter API keys, open Settings from the installed Video Digest extension.",
       copying: "Copying…",
       promptCopied: "Edited prompt copied.",
       copyFailed:
@@ -131,6 +132,7 @@ const YTD_OPTIONS = (() => {
       saving: "正在保存…",
       saved: "已保存。请重新打开 Video Digest 以使用这些设置。",
       saveFailed: "无法保存设置，请重试。",
+      previewKeys: "请从已安装的 Video Digest 扩展打开设置，再填写 API 密钥。",
       copying: "正在复制…",
       promptCopied: "已复制编辑后的提示词。",
       copyFailed: "无法复制提示词。请选中提示词文本并手动复制。",
@@ -155,107 +157,47 @@ const YTD_OPTIONS = (() => {
 
   function createStorageAdapter(chromeApi, fallbackStorage) {
     const chromeStorage = chromeApi?.storage?.local;
-    const memoryStorage = new Map();
-
-    function fallbackKeys() {
-      const keys = [];
-      if (!fallbackStorage) return keys;
-      try {
-        for (let index = 0; index < fallbackStorage.length; index += 1) {
-          const key = fallbackStorage.key(index);
-          if (key?.startsWith(PREVIEW_STORAGE_PREFIX)) keys.push(key);
-        }
-      } catch (_error) {
-        return [];
-      }
-      return keys;
+    if (chromeStorage) {
+      return {
+        get: keys => chromeStorage.get(keys),
+        set: items => chromeStorage.set(items),
+        remove: keys => chromeStorage.remove(keys),
+        clear: () => chromeStorage.clear(),
+        async getKeys() {
+          return chromeStorage.getKeys ? chromeStorage.getKeys() : Object.keys(await chromeStorage.get(null));
+        },
+      };
     }
 
-    function readFallbackValue(key) {
-      try {
-        const rawValue = fallbackStorage?.getItem(
-          `${PREVIEW_STORAGE_PREFIX}${key}`,
-        );
-        if (rawValue !== null && rawValue !== undefined) {
-          return JSON.parse(rawValue);
-        }
-      } catch (_error) {
-        // Fall through to memory when localStorage is unavailable or malformed.
-      }
-      return memoryStorage.get(key);
+    // The ordinary web preview only remembers its language. Remove settings
+    // written by older previews without reading their credential values.
+    const languageKey = PREVIEW_STORAGE_PREFIX + LANGUAGE_STORAGE_KEY;
+    let language;
+    try {
+      fallbackStorage?.removeItem(PREVIEW_STORAGE_PREFIX + "ytd_settings");
+      const saved = fallbackStorage?.getItem(languageKey);
+      if (saved) language = normalizeLanguage(JSON.parse(saved));
+    } catch {
+      // A file preview may have no localStorage access.
     }
-
-    function writeFallbackValue(key, value) {
-      memoryStorage.set(key, value);
-      try {
-        fallbackStorage?.setItem(
-          `${PREVIEW_STORAGE_PREFIX}${key}`,
-          JSON.stringify(value),
-        );
-      } catch (_error) {
-        // The in-memory copy keeps a restricted preview functional.
-      }
-    }
-
     return {
-      async getKeys() {
-        if (chromeStorage?.getKeys) return chromeStorage.getKeys();
-        return Object.keys(await this.get(null));
+      async get(key) {
+        return key === LANGUAGE_STORAGE_KEY && language ? { [LANGUAGE_STORAGE_KEY]: language } : {};
       },
-
-      async get(keys) {
-        if (chromeStorage) return chromeStorage.get(keys);
-
-        const requestedKeys =
-          keys === null
-            ? [
-                ...new Set([
-                  ...memoryStorage.keys(),
-                  ...fallbackKeys().map((key) =>
-                    key.slice(PREVIEW_STORAGE_PREFIX.length),
-                  ),
-                ]),
-              ]
-            : Array.isArray(keys)
-              ? keys
-              : [keys];
-
-        return Object.fromEntries(
-          requestedKeys
-            .map((key) => [key, readFallbackValue(key)])
-            .filter(([, value]) => value !== undefined),
-        );
-      },
-
       async set(items) {
-        if (chromeStorage) return chromeStorage.set(items);
-        for (const [key, value] of Object.entries(items)) {
-          writeFallbackValue(key, value);
+        if (Object.keys(items).length !== 1 || !Object.hasOwn(items, LANGUAGE_STORAGE_KEY)) {
+          throw new Error("Open the installed extension to save settings.");
         }
+        language = normalizeLanguage(items[LANGUAGE_STORAGE_KEY]);
+        try { fallbackStorage?.setItem(languageKey, JSON.stringify(language)); } catch { /* session only */ }
       },
-
+      async getKeys() { return language ? [LANGUAGE_STORAGE_KEY] : []; },
       async remove(keys) {
-        if (chromeStorage) return chromeStorage.remove(keys);
-        for (const key of Array.isArray(keys) ? keys : [keys]) {
-          memoryStorage.delete(key);
-          try {
-            fallbackStorage?.removeItem(`${PREVIEW_STORAGE_PREFIX}${key}`);
-          } catch (_error) {
-            // Memory removal is sufficient for this preview session.
-          }
-        }
+        if ([].concat(keys).includes(LANGUAGE_STORAGE_KEY)) await this.clear();
       },
-
       async clear() {
-        if (chromeStorage) return chromeStorage.clear();
-        memoryStorage.clear();
-        for (const key of fallbackKeys()) {
-          try {
-            fallbackStorage.removeItem(key);
-          } catch (_error) {
-            // Continue clearing any remaining preview keys.
-          }
-        }
+        language = undefined;
+        try { fallbackStorage?.removeItem(languageKey); } catch { /* session only */ }
       },
     };
   }
@@ -350,13 +292,15 @@ const YTD_OPTIONS = (() => {
     const settingsApi = root.YTD_SETTINGS;
     if (!doc || !settingsApi) return;
 
+    const inExtension = root.location?.protocol === "chrome-extension:" && Boolean(root.chrome?.storage?.local);
     const storage = createStorageAdapter(
-      root.chrome,
+      inExtension ? root.chrome : null,
       getSafeLocalStorage(root),
     );
     const form = doc.getElementById("settingsForm");
     const aiApiKeyInput = doc.getElementById("aiApiKey");
     const supadataApiKeyInput = doc.getElementById("supadataApiKey");
+    const saveButton = doc.getElementById("saveKeysBtn");
     const customizationPrompt = doc.getElementById("customizationPrompt");
     const copyCustomizationPromptBtn = doc.getElementById(
       "copyCustomizationPromptBtn",
@@ -420,19 +364,32 @@ const YTD_OPTIONS = (() => {
     }
 
     async function loadSettings() {
+      for (const input of [aiApiKeyInput, supadataApiKeyInput]) {
+        input.disabled = true;
+        input.value = "";
+      }
+      saveButton.disabled = true;
+      if (!inExtension) {
+        setStatus(saveStatus, "previewKeys");
+        return;
+      }
       try {
+        await root.chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
         const stored = await storage.get(settingsApi.STORAGE_KEY);
         const migration = settingsApi.migrateLegacyCustom(
           stored[settingsApi.STORAGE_KEY],
         );
         const settings = migration.settings;
 
-        aiApiKeyInput.value = settings.aiApiKey;
-        supadataApiKeyInput.value = settings.supadataApiKey;
         if (migration.migrated) {
           await storage.set({ [settingsApi.STORAGE_KEY]: settings });
           setStatus(saveStatus, "migrationWarning");
         }
+        aiApiKeyInput.value = settings.aiApiKey;
+        supadataApiKeyInput.value = settings.supadataApiKey;
+        aiApiKeyInput.disabled = false;
+        supadataApiKeyInput.disabled = false;
+        saveButton.disabled = false;
       } catch (_error) {
         setStatus(saveStatus, "settingsLoadFailed");
       }
@@ -449,6 +406,7 @@ const YTD_OPTIONS = (() => {
 
     async function saveSettings(event) {
       event.preventDefault();
+      if (!inExtension || saveButton.disabled) return;
       setStatus(saveStatus, "saving");
 
       const settings = settingsApi.normalize({

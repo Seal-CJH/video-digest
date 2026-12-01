@@ -93,6 +93,19 @@ test("non-extension preview safely persists language in localStorage", async () 
   assert.equal(options.normalizeLanguage("unsupported"), "en");
 });
 
+test("preview clears legacy credentials and only persists the language preference", async () => {
+  const local = createLocalStorage();
+  const legacy = "youtubeDigestPreview:ytd_settings";
+  local.setItem(legacy, JSON.stringify({ aiApiKey: "fixture" }));
+  local.setItem("other-app", "unchanged");
+  const preview = options.createStorageAdapter(null, local);
+  assert.equal(local.getItem(legacy), null);
+  await assert.rejects(preview.set({ ytd_settings: { aiApiKey: "fixture" } }), /installed extension/);
+  assert.deepEqual(await preview.get("ytd_settings"), {});
+  assert.equal(local.getItem(legacy), null);
+  assert.equal(local.getItem("other-app"), "unchanged");
+});
+
 test("Delete all notes removes screenshot data together and leaves settings and digests in place", async () => {
   const vm = require("node:vm");
   const handlers = new Map();
@@ -114,6 +127,7 @@ test("Delete all notes removes screenshot data together and leaves settings and 
         return nodes.get(id);
       },
     },
+    location: { protocol: "chrome-extension:" },
     YTD_SETTINGS: {},
   };
   vm.createContext(context);

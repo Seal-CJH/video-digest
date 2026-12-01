@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Video Digest is a small GitHub-only project. Security fixes are made on the latest code on `main` and, when releases are published, the latest GitHub release. Older snapshots are not supported.
+Video Digest is a small GitHub-only project. Security fixes are made on the latest code on `video-digest` and, when releases are published, the latest GitHub release. Older snapshots are not supported.
 
 ## Report a vulnerability privately
 
@@ -42,3 +42,5 @@ Examples include:
 - Remember that Chrome local extension storage is not an encrypted password vault.
 
 The release tooling uses an explicit file allowlist and scans public files for common credential patterns, but automated checks cannot detect every secret.
+
+The [December 2026 review (简体中文)](docs/security-review-2026-12-01.zh-CN.md) covers the public Git history, release files, and how the extension handles provider keys.

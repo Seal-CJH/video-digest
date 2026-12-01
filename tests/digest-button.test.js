@@ -153,6 +153,7 @@ function createHarness() {
     },
     chrome: {
       runtime: {
+        id: "digest",
         onMessage: { addListener() {} },
         async sendMessage() {
           return { success: true };

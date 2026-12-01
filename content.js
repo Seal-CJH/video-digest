@@ -200,6 +200,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.cmd === "close") {
       sendResponse({ success: true });
       dismissPlayerCard(card);
+    } else if (message.cmd === "identify") {
+      sendResponse({ success: true, noteId: "note_" + card.capture.captureId });
     } else if (message.cmd === "read" || message.cmd === "retry") {
       if (message.cmd === "retry" && card.failed) startPlayerCapture(card);
       card.result.then(sendResponse);
@@ -388,11 +390,12 @@ function createDigestButton() {
   return digestButton;
 }
 
-// Handle the current DOM node immediately, including one just recreated by
-// YouTube or by an older content script whose extension has been unloaded.
+// Only handle user input on a control created and tracked by this script.
 async function handlePlayerControlClick(event) {
+  if (!event.isTrusted) return;
   const button = event.target.closest?.("#ytd-note-button, #ytd-digest-button");
-  if (!button || !chrome.runtime.id || !YTD_SETTINGS.getWatchVideoId(window.location.href)) return;
+  if (!button || (button !== ytdNoteButton && button !== ytdDigestButton) ||
+      !chrome.runtime.id || !YTD_SETTINGS.getWatchVideoId(window.location.href)) return;
   event.preventDefault();
   event.stopImmediatePropagation();
   if (button.id === "ytd-note-button") {
@@ -412,6 +415,7 @@ async function handlePlayerControlClick(event) {
  * during navigation and at responsive breakpoints.
  */
 function injectDigestButton() {
+  if (!chrome.runtime.id) return false;
   const existingButtons = Array.from(
     document.querySelectorAll("#ytd-digest-button"),
   );
@@ -428,17 +432,8 @@ function injectDigestButton() {
     return false;
   }
 
-  let digestButton = existingButtons.find(
-    (button) => button === ytdDigestButton,
-  );
-
-  if (!digestButton) {
-    // An older observer can still own a button on an open watch page. Adopt
-    // the visible node so it does not keep replacing ours after DOM changes.
-    digestButton = existingButtons.find((button) => button.parentElement === actionsContainer)
-      || createDigestButton();
-    ytdDigestButton = digestButton;
-  }
+  const digestButton = ytdDigestButton || createDigestButton();
+  ytdDigestButton = digestButton;
 
   existingButtons.forEach((button) => {
     if (button !== digestButton) button.remove();
@@ -509,7 +504,7 @@ function setupButtonObserver() {
  */
 function injectNoteButton() {
   // Don't inject if we're not on a video page
-  if (!YTD_SETTINGS.getWatchVideoId(window.location.href)) return;
+  if (!chrome.runtime.id || !YTD_SETTINGS.getWatchVideoId(window.location.href)) return;
 
   // Don't inject if button already exists and is properly tracked.
   // If a stale button exists (e.g., from a previous content-script instance),
@@ -536,7 +531,8 @@ function injectNoteButton() {
   debugLog("[Video Digest Content] Injecting note button");
 
   // Create the note button — a soft rounded pill that floats over the player
-  const noteButton = existingButton || document.createElement("button");
+  existingButton?.remove();
+  const noteButton = document.createElement("button");
   noteButton.id = "ytd-note-button";
   noteButton.disabled = false;
   noteButton.innerHTML = `
@@ -635,7 +631,7 @@ function resetNoteButtonTimer() {
  * in an input field.
  */
 function handleNoteKeyboardShortcut(e) {
-  if (!chrome.runtime.id || e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!e.isTrusted || !chrome.runtime.id || e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
   if (!YTD_SETTINGS.getWatchVideoId(window.location.href)) return;
   if (e.key !== "n" && e.key !== "N") return;
 
@@ -732,7 +728,7 @@ async function saveCurrentNote(noteButton = ytdNoteButton) {
   const visibleCaption = readVisibleCaption(video, videoId);
   const session = crypto.randomUUID();
   const card = {
-    session, noteButton, frameCapture, screenshotSeconds: playbackTime,
+    session, draftId: crypto.randomUUID(), noteButton, frameCapture, screenshotSeconds: playbackTime,
     capture: {
       action: "saveNote", captureId: crypto.randomUUID(), videoId,
       // Capture what the viewer heard just before reaching for Note.
@@ -807,11 +803,11 @@ function mountPlayerCard(card) {
   frame.title = "Edit Video Digest note";
   frame.popover = "manual";
   frame.src = chrome.runtime.getURL("note-card.html");
-  // Deliver only a routing token to this specific extension frame. The host
-  // cannot recover the token by inspecting the iframe element or its URL.
+  // Send the private routing token and a separate draft key to this frame.
+  // Neither is exposed in the host DOM or the frame URL.
   frame.addEventListener("load", () => {
     const origin = chrome.runtime.getURL("").slice(0, -1);
-    frame.contentWindow.postMessage({ type: "ytd-open-note", session: card.session }, origin);
+    frame.contentWindow.postMessage({ type: "ytd-open-note", session: card.session, draftId: card.draftId }, origin);
   });
   frame.style.cssText = `
     position: fixed; inset: auto; margin: 0; padding: 0;

@@ -219,6 +219,7 @@ test("the worker shares generation across panels and saves the result after the 
     chrome: {
       sidePanel: { setPanelBehavior() {} },
       runtime: {
+        id: "digest", getURL: name => "chrome-extension://digest/" + name,
         onMessage: { addListener(callback) { onMessage = callback; } },
         onStartup: listeners, onInstalled: listeners,
       },
@@ -238,8 +239,9 @@ test("the worker shares generation across panels and saves the result after the 
   vm.runInContext(source("background.js"), context);
   vm.runInContext("handleAnalyzeTranscript = provider", context);
   const message = { action: "analyzeTranscript", videoId: video, transcriptText: digest.transcriptTimestamped };
-  const request = () => new Promise((resolve) => onMessage(message, {}, resolve));
-  onMessage(message, {}, () => {}); // First panel closed before it got a response.
+  const sender = { id: "digest", url: "chrome-extension://digest/sidepanel.html?tabId=1" };
+  const request = () => new Promise((resolve) => onMessage(message, sender, resolve));
+  onMessage(message, sender, () => {}); // First panel closed before it got a response.
   const second = request();
   await tick();
   assert.equal(pending.length, 1);

@@ -23,7 +23,8 @@ function event() {
 
 function makeChrome() {
   return {
-    runtime: { onInstalled: event(), onStartup: event(), onMessage: event() },
+    runtime: { id: "digest", getURL: name => "chrome-extension://digest/" + name,
+      onInstalled: event(), onStartup: event(), onMessage: event() },
     storage: { onChanged: event(), local: { async setAccessLevel() {}, async get() { return {}; } } },
     action: { onClicked: event() },
     windows: { async getCurrent() { return { id: 1 }; } },
@@ -72,7 +73,8 @@ test("only actual YouTube tabs have a panel, including tabs open before installa
   assert.deepEqual(opened, []);
 
   const response = await new Promise((resolve) => {
-    chrome.runtime.onMessage.emit({ action: "openSidePanel" }, { tab: tabs[2] }, resolve);
+    chrome.runtime.onMessage.emit({ action: "openSidePanel" },
+      { id: "digest", frameId: 0, url: tabs[2].url, tab: tabs[2] }, resolve);
   });
   assert.equal(response.success, true);
   assert.deepEqual(opened, [21]);
@@ -156,7 +158,8 @@ test("the worker completes a transcript after its panel leaves and respects a ca
 
   function request(videoId) {
     return new Promise((resolve) => {
-      chrome.runtime.onMessage.emit({ action: "fetchTranscript", videoId }, {}, resolve);
+      chrome.runtime.onMessage.emit({ action: "fetchTranscript", videoId },
+        { id: "digest", url: chrome.runtime.getURL("sidepanel.html?tabId=11") }, resolve);
     });
   }
   const result = {

@@ -123,12 +123,21 @@ function player(receive, { failToast = false, captions = [], pageUrl, frame = fa
         { action: "playerCardCommand", session, cmd }, { id: "test-extension" }, resolve,
       ));
     },
-    pressN: () => windowListeners.keydown({ key: "n", preventDefault() {}, stopPropagation() {} }),
-    click: () => documentListeners.click({
-      target: { closest: () => button }, preventDefault() {}, stopImmediatePropagation() {},
+    pressN: (isTrusted = true) => windowListeners.keydown({ isTrusted, key: "n", preventDefault() {}, stopPropagation() {} }),
+    click: (isTrusted = true, target = button) => documentListeners.click({
+      isTrusted, target: { closest: () => target }, preventDefault() {}, stopImmediatePropagation() {},
     }),
   };
 }
+
+test("player controls require trusted input on the tracked button or note shortcut", async () => {
+  const ui = player(() => assert.fail("Unexpected capture request"));
+  await ui.click(false);
+  ui.pressN(false);
+  await ui.click(true, { id: "ytd-note-button" });
+  assert.equal(ui.playbackEvents.length, 0);
+  assert.equal(ui.drawnAt.length, 0);
+});
 
 test("a saved player note stays saved if the page cannot display its confirmation", async () => {
   const notes = [];
@@ -216,6 +225,7 @@ test("retrying a failed player capture keeps the same id and original playback t
   assert.equal(messages.length, 2);
   assert.equal(messages[1].timestamp, 15);
   assert.equal(messages[0].captureId, messages[1].captureId);
+  assert.notEqual(messages[0].captureId, ui.elements.get("ytd-note-card").contentWindow.session);
 });
 
 test("Bilibili notes bind the displayed part, caption and optional frame at the instant of capture", async () => {

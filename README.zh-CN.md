@@ -19,6 +19,19 @@ Zara 在原作中实现了 YouTube 时间戳字幕、双语对照、AI 章节概
 
 Video Digest 是一个需要自行提供 API Key 的开源项目，通过 GitHub 安装。目前没有上架 Chrome 应用商店，不赠送 API 额度，也没有开发者运营的服务器。
 
+## 从视频里的一张图，到能复习的笔记
+
+看到 **0:42** 的开普勒第二定律示意图时，按 **N**，勾选 **Attach screenshot**，把画面和自己的问题一起存下来。例如，「为什么靠近太阳的这一段，行星走得更快？」
+
+![Video Digest 在 0:42 打开的笔记卡，卡片里有轨道截图、个人批注和“轨道力学”主题。](docs/media/player-note-with-frame.png)
+
+| 回到讲解这一句的位置 | 把同一主题带进 Obsidian |
+| --- | --- |
+| ![B 站第二分 P 的中文字幕，左侧显示每段字幕的可点击时间戳。](docs/media/bilibili-part-transcript.png) | ![全部笔记按“轨道力学”筛选，两节课的笔记收在一起，右侧可导出 ZIP。](docs/media/cross-video-topic-export.png) |
+| 在 **Transcript** 里点击 **0:32**，直接回到这一分 P 讲「靠近太阳时，行星走得更快」的位置。 | 打开 **Notes → All Notes**，选中「轨道力学」，点击 **Export .zip**。解压后把 Markdown 和附图一起放进 Obsidian。 |
+
+以上均为已安装扩展的实际界面，课程画面、字幕和笔记使用本项目自制的演示内容。
+
 ## 让你的编程 Agent 帮你安装
 
 你不需要看懂代码，也不需要会使用命令行。把下面这段话发送给你的编程 Agent：
@@ -42,7 +55,7 @@ Video Digest 是一个需要自行提供 API Key 的开源项目，通过 GitHub
 如果你想自己操作：
 
 1. 打开 [github.com/Seal-CJH/video-digest](https://github.com/Seal-CJH/video-digest)。
-2. 打开 **Releases**，选择最新版 Video Digest，在 **Assets** 下下载扩展包 `video-digest-v1.6.0.zip`（文件名里的版本号会随更新变化）。
+2. 打开 **Releases**，选择最新版 Video Digest，在 **Assets** 下下载扩展包 `video-digest-v1.6.1.zip`（文件名里的版本号会随更新变化）。
 3. 选择一个长期保留的文件夹，并把项目解压到这里。可选建议是 macOS 或 Linux 上的 `~/Documents/video-digest`，或 Windows 上的 `%USERPROFILE%\Documents\video-digest`。你也可以使用其他文件夹。
 4. 在 Chrome 地址栏打开 `chrome://extensions`。
 5. 打开右上角的“开发者模式”。
