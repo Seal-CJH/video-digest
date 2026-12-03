@@ -55,7 +55,9 @@ test("release copy documents current scope without em dashes", () => {
     /Study YouTube and Bilibili videos in one Chrome side panel\./,
   );
   assert.doesNotMatch(readme, /before deciding how much of it to watch/i);
-  assert.match(readme, /^## Install with your coding agent$/m);
+  assert.match(readme, /raw\.githubusercontent\.com\/Seal-CJH\/video-digest\/main\/scripts\/install\.sh/);
+  assert.match(readme, /raw\.githubusercontent\.com\/Seal-CJH\/video-digest\/main\/scripts\/install\.ps1/);
+  assert.match(readme, /^### Option 2: Install with your coding agent$/m);
   assert.match(
     readme,
     /permanent folder I choose[\s\S]*tell me its exact full path[\s\S]*If I need a suggestion during this first installation[\s\S]*`~\/Documents\/video-digest`[\s\S]*`%USERPROFILE%\\Documents\\video-digest`[\s\S]*do not assume either path/,
@@ -70,12 +72,14 @@ test("release copy documents current scope without em dashes", () => {
   );
   assert.match(
     readme,
-    /Select the exact project folder you chose, which must contain `manifest\.json`/,
+    /select the exact project folder you chose, which must contain `manifest\.json`/i,
   );
   assert.doesNotMatch(readme, /^## Contributing$/m);
   assert.match(chineseReadme, /^# Video Digest$/m);
-  assert.match(chineseReadme, /在 Chrome 侧边栏学习 YouTube 和 B 站视频/);
-  assert.match(chineseReadme, /^## 让你的编程 Agent 帮你安装$/m);
+  assert.match(chineseReadme, /在 Chrome 侧边栏[\s\S]*学习 YouTube 和 B 站视频/);
+  assert.match(chineseReadme, /raw\.githubusercontent\.com\/Seal-CJH\/video-digest\/main\/scripts\/install\.sh/);
+  assert.match(chineseReadme, /raw\.githubusercontent\.com\/Seal-CJH\/video-digest\/main\/scripts\/install\.ps1/);
+  assert.match(chineseReadme, /^### 方式 2：让你的编程 Agent 帮你安装$/m);
   assert.match(
     chineseReadme,
     /我选择的长期保留文件夹[\s\S]*告诉我准确的完整路径[\s\S]*第一次安装时需要位置建议[\s\S]*`~\/Documents\/video-digest`[\s\S]*`%USERPROFILE%\\Documents\\video-digest`[\s\S]*不要假设我一定使用这些路径/,
@@ -93,6 +97,12 @@ test("release copy documents current scope without em dashes", () => {
     /选择你刚才确定的那个准确项目文件夹，其中必须包含 `manifest\.json`/,
   );
   assert.match(chineseReadme, /增加更多翻译语言/);
+  for (const doc of [readme, chineseReadme]) {
+    assert.match(doc, /docs\/media\/youtube-demo\.gif/);
+    assert.match(doc, /docs\/media\/bilibili-demo\.gif/);
+    assert.match(doc, /docs\/media\/youtube-bilingual\.png/);
+    assert.match(doc, /docs\/media\/cross-video-obsidian\.png/);
+  }
 
   assert.match(readme, /100 credits per month/i);
   assert.match(readme, /native transcript request uses \*\*1 credit\*\*/i);
@@ -169,9 +179,9 @@ test("release copy documents current scope without em dashes", () => {
   assert.ok(optionsPage.includes(`>${customizationPrompt}</textarea>`));
   assert.doesNotMatch(customizationPrompt, /Documents|USERPROFILE/);
 
-  assert.match(readme, /^## Remix it with your coding agent$/m);
+  assert.match(readme, /Remix it with your coding agent/);
   assert.match(readme, /more translation languages/i);
-  assert.match(readme, /customized summary templates/i);
+  assert.match(readme, /custom(?:ized)? summary templates/i);
   assert.match(readme, /vocabulary notebook/i);
   assert.match(
     readme,
