@@ -40,5 +40,5 @@ test("an update reconnects stale watch pages and leaves running or unrelated tab
   });
   await update({ reason: "update" });
   assert.deepEqual(pings.sort(), [1, 2]);
-  assert.deepEqual(injections, [{ target: { tabId: 1 }, files: ["settings.js", "content.js"] }]);
+  assert.deepEqual(injections, [{ target: { tabId: 1 }, files: ["settings.js", "i18n.js", "content.js"] }]);
 });

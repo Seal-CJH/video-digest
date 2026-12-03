@@ -13,7 +13,13 @@ test("manifest uses minimized install-time permissions", () => {
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.minimum_chrome_version, "116");
   assert.equal(packageJson.version, manifest.version);
+  assert.equal(manifest.version, "2.0.0");
+  assert.equal(Object.hasOwn(manifest, "key"), false);
   assert.equal(manifest.options_ui.page, "options.html");
+  assert.equal(manifest.action.default_title, "Open Vistill");
+  assert.equal(manifest.action.default_icon["32"], "icons/icon32.png");
+  assert.equal(manifest.icons["32"], "icons/icon32.png");
+  assert.deepEqual(manifest.content_scripts[0].js, ["settings.js", "i18n.js", "content.js"]);
   assert.ok(!manifest.permissions.includes("activeTab"));
   assert.ok(manifest.host_permissions.includes("https://api.deepseek.com/*"));
   assert.equal(Object.hasOwn(manifest, "optional_host_permissions"), false);
@@ -24,23 +30,54 @@ test("manifest uses minimized install-time permissions", () => {
     assert.ok(manifest.host_permissions.includes("https://" + host + "/*"));
   }
   assert.ok(manifest.host_permissions.includes("https://i0.hdslb.com/bfs/subtitle/*"));
-  assert.equal(manifest.version, "1.6.1");
+
+  const checkScript = read("scripts/check-release.sh");
+  for (const file of ["icons/icon32.png", "tokens.css", "i18n.js"]) {
+    assert.ok(fs.existsSync(path.join(root, file)), `Missing required asset: ${file}`);
+    assert.match(checkScript, new RegExp(`"${file.replace(".", "\\.")}"`));
+  }
+});
+
+test("shared design tokens and i18n are loaded across all extension HTML surfaces", () => {
+  const surfaces = [
+    { html: "sidepanel.html", css: "sidepanel.css", js: "sidepanel.js" },
+    { html: "options.html", css: "options.css", js: "options.js" },
+    { html: "note-card.html", css: "note-card.css", js: "note-card.js" },
+  ];
+
+  for (const surface of surfaces) {
+    const markup = read(surface.html);
+    const tokensIdx = markup.indexOf('href="tokens.css"');
+    const surfaceCssIdx = markup.indexOf(`href="${surface.css}"`);
+    const i18nIdx = markup.indexOf('src="i18n.js"');
+    const surfaceJsIdx = markup.indexOf(`src="${surface.js}"`);
+
+    assert.ok(tokensIdx !== -1, `${surface.html} must load tokens.css`);
+    assert.ok(surfaceCssIdx > tokensIdx, `${surface.html} must load tokens.css before ${surface.css}`);
+    assert.ok(i18nIdx !== -1, `${surface.html} must load i18n.js`);
+    assert.ok(surfaceJsIdx > i18nIdx, `${surface.html} must load i18n.js before ${surface.js}`);
+  }
 });
 
 test("release copy documents current scope without em dashes", () => {
   const readme = read("README.md");
   const chineseReadme = read("README.zh-CN.md");
+  const privacyDoc = read("PRIVACY.md");
+  const securityDoc = read("SECURITY.md");
   const manifest = JSON.parse(read("manifest.json"));
   const packageJson = JSON.parse(read("package.json"));
 
   assert.doesNotMatch(readme, /—/);
   assert.doesNotMatch(chineseReadme, /—/);
+  assert.doesNotMatch(privacyDoc, /—/);
+  assert.doesNotMatch(securityDoc, /—/);
   assert.doesNotMatch(manifest.description, /—/);
   assert.doesNotMatch(packageJson.description, /—/);
 
-  assert.equal(manifest.name, "Video Digest");
-  assert.equal(packageJson.name, "video-digest");
-  assert.match(read("scripts/package-extension.sh"), /video-digest-v\$version\.zip/);
+  assert.equal(manifest.name, "Vistill");
+  assert.equal(packageJson.name, "vistill");
+  assert.match(read("scripts/package-extension.sh"), /vistill-v\$version\.zip/);
+  assert.match(read(".github/workflows/ci.yml"), /dist\/vistill-v\*\.zip/);
   for (const doc of [readme, chineseReadme]) {
     assert.match(doc, /\[[^\]\n]*YouTube Digest[^\]\n]*\]\(https:\/\/github\.com\/zarazhangrui\/youtube-digest\)/);
     assert.match(doc, /Zara Zhang/);
@@ -49,7 +86,7 @@ test("release copy documents current scope without em dashes", () => {
     assert.ok(installPrompt?.includes("https://github.com/Seal-CJH/video-digest"));
   }
   assert.match(read("LICENSE"), /Copyright \(c\) 2026 Zara Zhang/);
-  assert.match(readme, /^# Video Digest$/m);
+  assert.match(readme, /^# Vistill$/m);
   assert.match(
     readme,
     /Study YouTube and Bilibili videos in one Chrome side panel\./,
@@ -60,7 +97,7 @@ test("release copy documents current scope without em dashes", () => {
   assert.match(readme, /^### Option 2: Install with your coding agent$/m);
   assert.match(
     readme,
-    /permanent folder I choose[\s\S]*tell me its exact full path[\s\S]*If I need a suggestion during this first installation[\s\S]*`~\/Documents\/video-digest`[\s\S]*`%USERPROFILE%\\Documents\\video-digest`[\s\S]*do not assume either path/,
+    /permanent folder I choose[\s\S]*tell me its exact full path[\s\S]*If I need a suggestion during this first installation[\s\S]*`~\/Documents\/vistill`[\s\S]*`%USERPROFILE%\\Documents\\vistill`[\s\S]*do not assume either path/,
   );
   assert.match(
     readme,
@@ -75,14 +112,14 @@ test("release copy documents current scope without em dashes", () => {
     /select the exact project folder you chose, which must contain `manifest\.json`/i,
   );
   assert.doesNotMatch(readme, /^## Contributing$/m);
-  assert.match(chineseReadme, /^# Video Digest$/m);
+  assert.match(chineseReadme, /^# Vistill \(视澄\)$/m);
   assert.match(chineseReadme, /在 Chrome 侧边栏[\s\S]*学习 YouTube 和 B 站视频/);
   assert.match(chineseReadme, /raw\.githubusercontent\.com\/Seal-CJH\/video-digest\/main\/scripts\/install\.sh/);
   assert.match(chineseReadme, /raw\.githubusercontent\.com\/Seal-CJH\/video-digest\/main\/scripts\/install\.ps1/);
   assert.match(chineseReadme, /^### 方式 2：让你的编程 Agent 帮你安装$/m);
   assert.match(
     chineseReadme,
-    /我选择的长期保留文件夹[\s\S]*告诉我准确的完整路径[\s\S]*第一次安装时需要位置建议[\s\S]*`~\/Documents\/video-digest`[\s\S]*`%USERPROFILE%\\Documents\\video-digest`[\s\S]*不要假设我一定使用这些路径/,
+    /我选择的长期保留文件夹[\s\S]*告诉我准确的完整路径[\s\S]*第一次安装时需要位置建议[\s\S]*`~\/Documents\/vistill`[\s\S]*`%USERPROFILE%\\Documents\\vistill`[\s\S]*不要假设我一定使用这些路径/,
   );
   assert.match(
     chineseReadme,
@@ -135,10 +172,10 @@ test("release copy documents current scope without em dashes", () => {
   assert.match(chineseReadme, /\$0\.005[^\n]*\$0\.020 USD/);
   assert.match(chineseReadme, /dash\.supadata\.ai\/auth\/sign-up/i);
   assert.match(chineseReadme, /platform\.deepseek\.com\/api_keys/i);
-  assert.match(readme, /^### The Digest button is missing on a YouTube video$/m);
+  assert.match(readme, /^### The Vistill button is missing on a video page$/m);
   assert.match(
     chineseReadme,
-    /^### YouTube 视频页面没有显示 Digest 按钮$/m,
+    /^### 视频页面没有显示 Vistill 按钮$/m,
   );
 
   const optionsPage = read("options.html");
@@ -159,14 +196,14 @@ test("release copy documents current scope without em dashes", () => {
   );
   assert.match(
     optionsPage,
-    /class="customization-steps"[\s\S]*Open the extracted Video Digest project folder in your coding[\s\S]*Replace \[PROVIDER\] and \[MODEL\][\s\S]*Never include API keys[\s\S]*<\/ol>/,
+    /class="customization-steps"[\s\S]*Open the extracted Vistill project folder in your coding agent\.[\s\S]*Replace \[PROVIDER\] and \[MODEL\][\s\S]*Never include API keys[\s\S]*<\/ol>/,
   );
   assert.match(
     optionsPage,
     /class="prompt-reminder"[\s\S]*Before copying, replace \[PROVIDER\] and \[MODEL\]/,
   );
-  assert.doesNotMatch(optionsPage, /~\/Documents\/video-digest/);
-  assert.doesNotMatch(optionsPage, /%USERPROFILE%\\Documents\\video-digest/);
+  assert.doesNotMatch(optionsPage, /~\/Documents\/(?:video-digest|vistill)/);
+  assert.doesNotMatch(optionsPage, /%USERPROFILE%\\Documents\\(?:video-digest|vistill)/);
   assert.match(optionsPage, /id="copyCustomizationPromptBtn"/);
   assert.match(optionsStyles, /\.customization-summary:hover\s*\{/);
   assert.match(optionsStyles, /\.customization-summary:focus-visible\s*\{/);
@@ -175,7 +212,7 @@ test("release copy documents current scope without em dashes", () => {
   assert.match(optionsScript, /Edited prompt copied\./);
   assert.match(optionsScript, /migration\.migrated[\s\S]*storage\.set/);
 
-  const customizationPrompt = `Customize this local Video Digest workspace to use [PROVIDER] with [MODEL]. Work only in the current workspace. Before editing, verify that it contains manifest.json and that the manifest name is Video Digest. If verification fails, stop and ask me to open the extracted Video Digest project folder in my coding agent. Do not search other folders, edit a guessed copy, assume an installation path, or claim Chrome can reveal the absolute OS source path. Update the provider's API endpoint, request format, and minimum Chrome host permissions. Preserve bring-your-own-key and local Chrome storage. Never put API keys in source code, commits, logs, screenshots, this prompt, or chat; after the code is ready, tell me where to enter the key myself. Keep DeepSeek-only request fields and retry behavior isolated to DeepSeek. Handle provider-specific rules separately so one provider does not affect another. Update README.md, README.zh-CN.md, PRIVACY.md, SECURITY.md, and tests. Run npm test, npm run check, and npm run package. Then explain how to reload the unpacked extension and test it on YouTube and Bilibili videos.`;
+  const customizationPrompt = `Customize this local Vistill workspace to use [PROVIDER] with [MODEL]. Work only in the current workspace. Before editing, verify that it contains manifest.json and that the manifest name is Vistill. If verification fails, stop and ask me to open the extracted Vistill project folder in my coding agent. Do not search other folders, edit a guessed copy, assume an installation path, or claim Chrome can reveal the absolute OS source path. Update the provider's API endpoint, request format, and minimum Chrome host permissions. Preserve bring-your-own-key and local Chrome storage. Never put API keys in source code, commits, logs, screenshots, this prompt, or chat; after the code is ready, tell me where to enter the key myself. Keep DeepSeek-only request fields and retry behavior isolated to DeepSeek. Handle provider-specific rules separately so one provider does not affect another. Update README.md, README.zh-CN.md, PRIVACY.md, SECURITY.md, and tests. Run npm test, npm run check, and npm run package. Then explain how to reload the unpacked extension and test it on YouTube and Bilibili videos.`;
   assert.ok(optionsPage.includes(`>${customizationPrompt}</textarea>`));
   assert.doesNotMatch(customizationPrompt, /Documents|USERPROFILE/);
 
@@ -185,18 +222,18 @@ test("release copy documents current scope without em dashes", () => {
   assert.match(readme, /vocabulary notebook/i);
   assert.match(
     readme,
-    /first open the exact Video Digest project folder that Chrome loaded through \*\*Load unpacked\*\* in your coding agent/,
+    /first open the exact Vistill project folder that Chrome loaded through \*\*Load unpacked\*\* in your coding agent/,
   );
   assert.match(
     chineseReadme,
-    /先在编程 Agent 中打开 Chrome 通过“加载已解压的扩展程序”使用的那个准确的 Video Digest 项目文件夹/,
+    /先在编程 Agent 中打开 Chrome 通过“加载已解压的扩展程序”使用的那个准确的 Vistill 项目文件夹/,
   );
 
   const publishedDocs = [
     readme,
     chineseReadme,
-    read("PRIVACY.md"),
-    read("SECURITY.md"),
+    privacyDoc,
+    securityDoc,
   ].join("\n");
   assert.doesNotMatch(publishedDocs, /custom OpenAI-compatible/i);
   assert.doesNotMatch(publishedDocs, /optional custom-origin/i);
@@ -213,6 +250,9 @@ test("product UI contains no emoji or emoji-like pictographs", () => {
     read("content.js"),
     read("options.html"),
     read("options.js"),
+    read("note-card.html"),
+    read("note-card.js"),
+    read("i18n.js"),
   ].join("\n");
 
   assert.doesNotMatch(
@@ -263,7 +303,7 @@ test("notes filters preserve selected contrast and expose pressed state", () => 
   );
   assert.match(
     css,
-    /\.notes-filter \.enhance-btn\.active:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--accent-hover\);[^}]*color:\s*white;/,
+    /\.notes-filter \.enhance-btn\.active:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--accent-fill-hover\);[^}]*color:\s*var\(--on-accent\);/,
   );
   assert.match(
     css,
@@ -283,6 +323,7 @@ test("runtime has no source-file credential dependency or retired model", () => 
     "sidepanel.js",
     "options.js",
     "settings.js",
+    "i18n.js",
   ]
     .map(read)
     .join("\n");
@@ -293,12 +334,14 @@ test("runtime has no source-file credential dependency or retired model", () => 
   assert.match(runtime, /deepseek-v4-flash/);
 });
 
-test("retired Remix and reader files are absent", () => {
+test("retired Remix, reader, and legacy upstream demo files are absent", () => {
   for (const file of [
     "reader.html",
     "reader.js",
     "remix-prompts.js",
     "config.example.js",
+    "YouTube Digest demo.png",
+    "YouTube Digest demo bilingual.png",
   ]) {
     assert.equal(fs.existsSync(path.join(root, file)), false, file);
   }

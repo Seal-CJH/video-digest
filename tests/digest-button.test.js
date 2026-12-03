@@ -96,9 +96,14 @@ class FakeElement {
   }
 }
 
-function createHarness() {
+function createHarness({
+  pageUrl = "https://www.youtube.com/watch?v=abcdefghijk",
+  dark = false,
+  includeUi = false,
+} = {}) {
   const actionRows = [];
   const fallbackRows = [];
+  const bilibiliRows = [];
   const elements = [];
   const documentListeners = {};
   const windowListeners = {};
@@ -108,12 +113,21 @@ function createHarness() {
 
   const document = {
     readyState: "loading",
+    documentElement: {
+      hasAttribute(name) {
+        return dark && name === "dark";
+      },
+      getAttribute(name) {
+        return dark && name === "data-theme" ? "dark" : null;
+      },
+    },
     body: new FakeElement(),
     addEventListener(type, listener) {
       documentListeners[type] = listener;
     },
     querySelectorAll(selector) {
       if (selector === "ytd-watch-metadata #actions-inner") return actionRows;
+      if (selector.includes(".video-toolbar-left-main")) return bilibiliRows;
       if (selector === "#ytd-digest-button") {
         return elements.filter(
           (element) => element.id === "ytd-digest-button" && element.isConnected,
@@ -122,7 +136,8 @@ function createHarness() {
       if (selector.includes("top-level-buttons-computed")) return fallbackRows;
       return [];
     },
-    querySelector() {
+    querySelector(selector) {
+      if (dark && selector.includes("ytd-app[dark]")) return {};
       return null;
     },
     getElementById(id) {
@@ -135,12 +150,14 @@ function createHarness() {
     },
   };
 
+  const parsedUrl = new URL(pageUrl);
   const context = vm.createContext({
     console,
     YTD_SETTINGS: require("../settings.js"),
+    ...(includeUi ? { VISTILL_UI: require("../i18n.js") } : {}),
     document,
     window: {
-      location: { href: "https://www.youtube.com/watch?v=abcdefghijk" },
+      location: { href: parsedUrl.href, origin: parsedUrl.origin },
       addEventListener(type, listener) {
         windowListeners[type] = listener;
       },
@@ -187,6 +204,7 @@ function createHarness() {
     context,
     actionRows,
     fallbackRows,
+    bilibiliRows,
     elements,
     documentListeners,
     windowListeners,
@@ -238,6 +256,15 @@ test("Digest button skips a hidden responsive toolbar", () => {
   assert.equal(visibleRow.children.length, 1);
   assert.equal(visibleGroup.children[0].id, "ytd-digest-button");
   assert.equal(visibleGroup.children[1], nativeButton);
+  assert.equal(visibleGroup.children[0]["aria-label"], "Open Vistill");
+  assert.match(visibleGroup.children[0].innerHTML, /<svg[^>]*width="14"[^>]*height="14"[^>]*viewBox="0 0 16 16"[^>]*aria-hidden="true"/);
+  assert.match(visibleGroup.children[0].innerHTML, /fill-rule="evenodd"/);
+  assert.match(visibleGroup.children[0].innerHTML, /fill="currentColor"/);
+  assert.match(visibleGroup.children[0].innerHTML, /<span class="ytd-digest-label">Vistill<\/span>/);
+  assert.match(visibleGroup.children[0].style.cssText, /height:\s*36px/);
+  assert.match(visibleGroup.children[0].style.cssText, /border-radius:\s*18px/);
+  assert.match(visibleGroup.children[0].style.cssText, /background:\s*#b5563f/i);
+  assert.match(visibleGroup.children[0].style.cssText, /color:\s*#ffffff/i);
   assert.match(visibleGroup.children[0].style.cssText, /flex:\s*0 0 auto/);
   assert.match(visibleGroup.children[0].style.cssText, /width:\s*max-content/);
   assert.doesNotMatch(visibleGroup.children[0].style.cssText, /box-shadow/);
@@ -334,4 +361,46 @@ test("DOM mutation reconciliation repairs a replaced toolbar", () => {
   assert.equal(oldGroup.children.length, 0);
   assert.equal(newRow.children.length, 1);
   assert.equal(newGroup.children.length, 1);
+});
+
+test("YouTube dark mode styles the Vistill pill with dark terracotta and dark ink", () => {
+  const harness = createHarness({ dark: true, includeUi: true });
+  const { row, buttonGroup } = createActionRow({ width: 500, height: 36 });
+  harness.actionRows.push(row);
+
+  assert.equal(harness.context.injectDigestButton(), true);
+  const button = buttonGroup.children[0];
+  assert.equal(button.id, "ytd-digest-button");
+  assert.match(button.style.cssText, /height:\s*36px/);
+  assert.match(button.style.cssText, /border-radius:\s*18px/);
+  assert.match(button.style.cssText, /background:\s*#d97b62/i);
+  assert.match(button.style.cssText, /color:\s*#181613/i);
+  assert.doesNotMatch(button.style.cssText, /box-shadow/);
+});
+
+test("Bilibili injects a compact 28px Vistill chip without Roboto or box-shadow", () => {
+  const harness = createHarness({
+    pageUrl: "https://www.bilibili.com/video/BV1GJ411x7h7/",
+    includeUi: true,
+  });
+  const toolbar = new FakeElement({ id: "video-toolbar-left-main", width: 420, height: 36 });
+  const nativeAction = new FakeElement();
+  toolbar.appendChild(nativeAction);
+  harness.bilibiliRows.push(toolbar);
+
+  assert.equal(harness.context.findDigestButtonHost(), toolbar);
+  assert.equal(harness.context.injectDigestButton(), true);
+  const button = toolbar.children[0];
+  assert.equal(button.id, "ytd-digest-button");
+  assert.equal(toolbar.children[1], nativeAction);
+  assert.equal(button["aria-label"], "Open Vistill");
+  assert.match(button.innerHTML, /<svg[^>]*width="14"[^>]*height="14"[^>]*viewBox="0 0 16 16"/);
+  assert.match(button.innerHTML, /<span class="ytd-digest-label">Vistill<\/span>/);
+  assert.match(button.style.cssText, /height:\s*28px/);
+  assert.match(button.style.cssText, /border-radius:\s*7px/);
+  assert.match(button.style.cssText, /PingFang SC/);
+  assert.doesNotMatch(button.style.cssText, /Roboto/i);
+  assert.match(button.style.cssText, /flex:\s*0 0 auto/);
+  assert.match(button.style.cssText, /width:\s*max-content/);
+  assert.doesNotMatch(button.style.cssText, /box-shadow/);
 });

@@ -85,7 +85,7 @@ async function requestAiCompletion({
   const settings = await getSettings();
   if (!settings.aiApiKey) {
     const error = new Error(
-      "DeepSeek API key not configured. Open Video Digest Settings.",
+      "DeepSeek API key not configured. Open Vistill Settings.",
     );
     error.code = "NO_AI_KEY";
     throw error;
@@ -259,7 +259,7 @@ async function reconnectPlayer(tabId) {
   if (response?.ready) return;
   await chrome.scripting.executeScript({
     target: { tabId },
-    files: ["settings.js", "content.js"],
+    files: ["settings.js", "i18n.js", "content.js"],
   });
 }
 
@@ -510,7 +510,7 @@ async function getPlayerVideoDetails(tabId, videoId) {
     });
     return results?.[0]?.result || null;
   } catch (e) {
-    console.warn("[Video Digest BG] Player details unavailable:", e.message);
+    console.warn("[Vistill BG] Player details unavailable:", e.message);
     return null;
   }
 }
@@ -574,7 +574,7 @@ async function fetchTranscript(videoId) {
       return {
         success: false,
         error: "NO_SUPADATA_KEY",
-        message: "Supadata API key not configured. Open Video Digest Settings.",
+        message: "Supadata API key not configured. Open Vistill Settings.",
       };
     }
 
@@ -620,7 +620,7 @@ async function fetchTranscript(videoId) {
         return {
           success: false,
           error: "INVALID_SUPADATA_KEY",
-          message: "Your Supadata API key is invalid. Open Video Digest Settings.",
+          message: "Your Supadata API key is invalid. Open Vistill Settings.",
         };
       }
       if (response.status === 404) {
@@ -838,7 +838,7 @@ async function handleAnalyzeTranscript(
       return {
         success: false,
         error: "NO_AI_KEY",
-        message: "DeepSeek API key not configured. Open Video Digest Settings.",
+        message: "DeepSeek API key not configured. Open Vistill Settings.",
       };
     }
 
@@ -892,7 +892,7 @@ async function handleAnalyzeTranscript(
       promptVariables,
     );
 
-    debugLog("[Video Digest] Requesting video analysis", settings.aiModel);
+    debugLog("[Vistill] Requesting video analysis", settings.aiModel);
     const { text: responseText } = await requestAiCompletion({
       maxTokens: 8192,
       responseFormat: { type: "json_object" },
@@ -1154,7 +1154,7 @@ async function handleSaveNote({
     if (needsModelTopic(stored)) startTopicClassification();
     return { success: true, note: stored };
   } catch (error) {
-    console.error("[Video Digest] Save note error:", error);
+    console.error("[Vistill] Save note error:", error);
     return { success: false, error: error.message, message: error.message };
   }
 }
@@ -1190,7 +1190,7 @@ async function cleanupNoteText(
   }
 
   try {
-    debugLog("[Video Digest] Requesting note cleanup");
+    debugLog("[Vistill] Requesting note cleanup");
     const variables = {
       videoTitle: videoTitle || "Unknown",
       fullContext,
@@ -1228,7 +1228,7 @@ async function cleanupNoteText(
       return targetText;
     } catch (parseError) {
       console.warn(
-        "[Video Digest] JSON parse failed for note, stripping preambles:",
+        "[Vistill] JSON parse failed for note, stripping preambles:",
         parseError,
       );
       result = result.replace(
@@ -1246,7 +1246,7 @@ async function cleanupNoteText(
 
     return result.slice(0, 3000);
   } catch (e) {
-    console.error("[Video Digest] Cleanup error:", e);
+    console.error("[Vistill] Cleanup error:", e);
   }
 
   return targetText;
@@ -1400,7 +1400,7 @@ async function handleExplainSelection(
       variables,
     );
 
-    debugLog("[Video Digest] Requesting selection explanation");
+    debugLog("[Vistill] Requesting selection explanation");
     const { text: explanation } = await requestAiCompletion({
       maxTokens: 1024,
       messages: [
@@ -1599,7 +1599,7 @@ async function handleTranslateContent(
     }
     return { success: true, translatedContent: aligned };
   } catch (error) {
-    console.error("[Video Digest] Translation error:", error);
+    console.error("[Vistill] Translation error:", error);
     return { success: false, error: error.message || "Translation failed" };
   }
 }

@@ -3,14 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Video Digest Settings</title>
+    <title>Vistill Settings</title>
+    <link rel="stylesheet" href="tokens.css" />
     <link rel="stylesheet" href="options.css" />
   </head>
   <body>
     <main class="settings-shell">
       <header>
         <div class="settings-heading-row">
-          <div class="eyebrow">Video Digest</div>
+          <div class="eyebrow brand-eyebrow" data-i18n="brandEyebrow">Vistill</div>
           <div
             class="language-switch"
             role="group"
@@ -37,44 +38,14 @@
         </div>
         <h1 data-i18n="heading">Bring your own API keys</h1>
         <p class="lede" data-i18n="lede">
-          Keys stay in this Chrome profile and are sent only to Supadata and
-          DeepSeek. This open-source extension has no developer server or
+          Keys stay in this Chrome profile and are sent only to DeepSeek and
+          Supadata. This open-source extension has no developer server or
           analytics.
         </p>
       </header>
 
       <form id="settingsForm">
-        <section class="card">
-          <h2 data-i18n="transcriptProvider">Transcript provider</h2>
-          <label for="supadataApiKey" data-i18n="supadataApiKeyLabel"
-            >Supadata API key</label
-          >
-          <input
-            id="supadataApiKey"
-            name="supadataApiKey"
-            type="password"
-            disabled
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="Paste your Supadata key"
-          />
-          <p class="help">
-            <span data-i18n="supadataHelp"
-              >Used for YouTube subtitles. Bilibili supplies its own subtitles.</span
-            >
-            <a
-              href="https://dash.supadata.ai/auth/sign-up"
-              target="_blank"
-              rel="noreferrer"
-              data-i18n="supadataLink"
-              >Create a Supadata account and key</a
-            ><span data-i18n="supadataHelpSuffix"
-              >. Supadata generates the key during onboarding.</span
-            >
-          </p>
-        </section>
-
-        <section class="card">
+        <section class="card" id="aiProviderCard">
           <h2 data-i18n="aiProvider">AI provider</h2>
           <div
             class="provider-summary"
@@ -98,11 +69,13 @@
             autocomplete="off"
             spellcheck="false"
             placeholder="Paste your DeepSeek key"
+            data-i18n-placeholder="aiApiKeyPlaceholder"
           />
           <p class="help">
             <span data-i18n="deepseekHelp"
-              >Video Digest uses DeepSeek V4 Flash for overviews,
-              explanations, translation, note polishing, and topic classification.</span
+              >Vistill uses DeepSeek V4 Flash on both YouTube and Bilibili for
+              overviews, explanations, translation, note polishing, and topic
+              classification.</span
             >
             <a
               href="https://platform.deepseek.com/api_keys"
@@ -120,6 +93,40 @@
           </div>
         </section>
 
+        <section class="card" id="youtubeCaptionsCard">
+          <h2 data-i18n="transcriptProvider">YouTube captions</h2>
+          <div class="scope-note" role="note" data-i18n="supadataScopeNote">
+            YouTube only. Bilibili works automatically without a key.
+          </div>
+          <label for="supadataApiKey" data-i18n="supadataApiKeyLabel"
+            >Supadata API key</label
+          >
+          <input
+            id="supadataApiKey"
+            name="supadataApiKey"
+            type="password"
+            disabled
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Paste your Supadata key"
+            data-i18n-placeholder="supadataApiKeyPlaceholder"
+          />
+          <p class="help">
+            <span data-i18n="supadataHelp"
+              >Optional if you only watch Bilibili.</span
+            >
+            <a
+              href="https://dash.supadata.ai/auth/sign-up"
+              target="_blank"
+              rel="noreferrer"
+              data-i18n="supadataLink"
+              >Create a Supadata account and key</a
+            ><span data-i18n="supadataHelpSuffix"
+              >. Supadata generates the key during onboarding.</span
+            >
+          </p>
+        </section>
+
         <div class="form-actions">
           <button id="saveKeysBtn" class="primary" type="submit" data-i18n="saveSettings" disabled>
             Save settings
@@ -127,6 +134,51 @@
           <span id="saveStatus" role="status" aria-live="polite"></span>
         </div>
       </form>
+
+      <section class="card appearance-card" id="appearanceCard">
+        <div class="appearance-row">
+          <div class="appearance-copy">
+            <h2 data-i18n="appearanceTitle">Appearance</h2>
+            <p class="help" data-i18n="appearanceHelp">
+              Choose Warm Paper Light, Espresso Dark, or match your system.
+            </p>
+          </div>
+          <div
+            class="theme-switch"
+            role="group"
+            aria-label="Color theme"
+            data-i18n-aria-label="appearanceGroupLabel"
+          >
+            <button
+              class="theme-option"
+              type="button"
+              data-theme="auto"
+              aria-pressed="true"
+              data-i18n="themeAuto"
+            >
+              Auto
+            </button>
+            <button
+              class="theme-option"
+              type="button"
+              data-theme="light"
+              aria-pressed="false"
+              data-i18n="themeLight"
+            >
+              Light
+            </button>
+            <button
+              class="theme-option"
+              type="button"
+              data-theme="dark"
+              aria-pressed="false"
+              data-i18n="themeDark"
+            >
+              Dark
+            </button>
+          </div>
+        </div>
+      </section>
 
       <details class="card customization-card">
         <summary class="customization-summary">
@@ -152,8 +204,7 @@
           </p>
           <ol class="customization-steps">
             <li data-i18n="customizationStepFolder">
-              Open the extracted Video Digest project folder in your coding
-              agent.
+              Open the extracted Vistill project folder in your coding agent.
             </li>
             <li data-i18n="customizationStepReplace">
               Replace [PROVIDER] and [MODEL] with the service and model you want
@@ -179,7 +230,7 @@
               and model you want to use.</span
             >
           </div>
-          <textarea id="customizationPrompt" rows="12" aria-describedby="customizationPromptReminder">Customize this local Video Digest workspace to use [PROVIDER] with [MODEL]. Work only in the current workspace. Before editing, verify that it contains manifest.json and that the manifest name is Video Digest. If verification fails, stop and ask me to open the extracted Video Digest project folder in my coding agent. Do not search other folders, edit a guessed copy, assume an installation path, or claim Chrome can reveal the absolute OS source path. Update the provider's API endpoint, request format, and minimum Chrome host permissions. Preserve bring-your-own-key and local Chrome storage. Never put API keys in source code, commits, logs, screenshots, this prompt, or chat; after the code is ready, tell me where to enter the key myself. Keep DeepSeek-only request fields and retry behavior isolated to DeepSeek. Handle provider-specific rules separately so one provider does not affect another. Update README.md, README.zh-CN.md, PRIVACY.md, SECURITY.md, and tests. Run npm test, npm run check, and npm run package. Then explain how to reload the unpacked extension and test it on YouTube and Bilibili videos.</textarea>
+          <textarea id="customizationPrompt" rows="12" aria-describedby="customizationPromptReminder">Customize this local Vistill workspace to use [PROVIDER] with [MODEL]. Work only in the current workspace. Before editing, verify that it contains manifest.json and that the manifest name is Vistill. If verification fails, stop and ask me to open the extracted Vistill project folder in my coding agent. Do not search other folders, edit a guessed copy, assume an installation path, or claim Chrome can reveal the absolute OS source path. Update the provider's API endpoint, request format, and minimum Chrome host permissions. Preserve bring-your-own-key and local Chrome storage. Never put API keys in source code, commits, logs, screenshots, this prompt, or chat; after the code is ready, tell me where to enter the key myself. Keep DeepSeek-only request fields and retry behavior isolated to DeepSeek. Handle provider-specific rules separately so one provider does not affect another. Update README.md, README.zh-CN.md, PRIVACY.md, SECURITY.md, and tests. Run npm test, npm run check, and npm run package. Then explain how to reload the unpacked extension and test it on YouTube and Bilibili videos.</textarea>
           <div class="copy-actions">
             <button
               id="copyCustomizationPromptBtn"
@@ -222,7 +273,7 @@
         <p>
           <a href="https://github.com/zarazhangrui/youtube-digest" target="_blank" rel="noreferrer" data-i18n="originalProject">Original project by Zara Zhang (YouTube Digest)</a>
           ·
-          <a href="https://github.com/Seal-CJH/video-digest" target="_blank" rel="noreferrer" data-i18n="forkMaintainer">Fork maintained by Seal-CJH (Video Digest)</a>
+          <a href="https://github.com/Seal-CJH/video-digest" target="_blank" rel="noreferrer" data-i18n="forkMaintainer">Fork maintained by Seal-CJH (Vistill)</a>
           <br />
           <span data-i18n="forkFeatures">This fork adds Bilibili subtitles, notes with screenshots, and Markdown export.</span>
         </p>
@@ -234,6 +285,7 @@
     </main>
 
     <script src="settings.js"></script>
+    <script src="i18n.js"></script>
     <script src="digest-cache.js"></script>
     <script src="options.js"></script>
   </body>

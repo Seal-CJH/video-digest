@@ -1,6 +1,6 @@
 // Each topic becomes an Obsidian note or a section of the full notebook.
 var YTD_NOTE_EXPORT = (() => {
-  const notebookTitle = "Video Digest Notes";
+  const notebookTitle = "Vistill Notes";
   const unfiledTitle = "Unfiled";
 
   function singleLine(value) {
@@ -73,7 +73,7 @@ var YTD_NOTE_EXPORT = (() => {
     }
 
     const title = selectedKey === null ? notebookTitle : singleLine(topic) || unfiledTitle;
-    const properties = ["---", "title: " + JSON.stringify(title), "tags:", "  - video-digest"];
+    const properties = ["---", "title: " + JSON.stringify(title), "tags:", "  - vistill"];
     const topics = [...groups].filter(([key]) => key);
     if (topics.length) {
       properties.push("topics:");

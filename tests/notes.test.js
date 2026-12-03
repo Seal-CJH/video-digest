@@ -280,7 +280,7 @@ test("adding thoughts to a legacy note preserves its source while a different vi
   assert.equal((await send({ ...update, noteId: notes[0].id })).success, false);
 });
 
-test("All Notes exports the selected topic across videos, including the legacy unfiled collection", async () => {
+test("This Video and All Notes export the visible notes or selected topic, including legacy unfiled notes", async () => {
   const items = [
     legacy, { ...legacy, id: "a", topic: "Serve" },
     { ...legacy, id: "b", videoId: videoB, topic: " SERVE " },
@@ -301,7 +301,7 @@ test("All Notes exports the selected topic across videos, including the legacy u
   vm.runInContext('YTD_NOTE_EXPORT.download = record; savedNotes = items; currentVideoId = "tennis_A";', panel);
   assert.deepEqual(Array.from(panel.notesInView(), n => n.id), ["note_1", "a"]);
   await panel.exportNotes();
-  assert.equal(exports.length, 0);
+  assert.deepEqual(exports.pop(), { ids: ["note_1", "a"], topic: null });
 
   panel.setNotesFilter(true);
   await panel.exportNotes();

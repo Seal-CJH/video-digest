@@ -24,6 +24,156 @@ let ytdDigestButton = null;
 let digestButtonObserver = null;
 let digestButtonReconcileTimer = null;
 let digestButtonResizeListenerAdded = false;
+let digestButtonHovered = false;
+let noteButtonState = "idle";
+let noteButtonHovered = false;
+
+const VISTILL_MARK_SVG = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M2.5 2.5C2.5 1.67 3.17 1 4 1H8.75V4.4C8.75 5.01 9.24 5.5 9.85 5.5H13.5V13.5C13.5 14.33 12.83 15 12 15H4C3.17 15 2.5 14.33 2.5 13.5V2.5ZM6.1 6.75C6.1 6.32 6.57 6.05 6.94 6.27L10.7 8.52C11.06 8.74 11.06 9.26 10.7 9.48L6.94 11.73C6.57 11.95 6.1 11.68 6.1 11.25V6.75Z" fill="currentColor"/><path d="M9.95 1.1L13.4 4.55H10.45C10.17 4.55 9.95 4.33 9.95 4.05V1.1Z" fill="currentColor"/></svg>`;
+
+const FALLBACK_PALETTES = {
+  light: {
+    bg: "#f7f3ec",
+    surface: "#ffffff",
+    surfaceRaised: "#fbf8f3",
+    surfaceOverlay: "#ffffff",
+    border: "#e6dfd3",
+    borderStrong: "#948979",
+    text: "#2c2822",
+    textSecondary: "#5c5349",
+    textMuted: "#6e655b",
+    accentFill: "#b5563f",
+    accentFillHover: "#9d4732",
+    onAccent: "#ffffff",
+    accentInk: "#984430",
+    accentSubtle: "#f6e8e3",
+    sageFill: "#4f6346",
+    onSage: "#ffffff",
+    danger: "#a62e2e",
+    shadowMd: "0 6px 20px rgba(58, 46, 32, 0.16)",
+    shadowLg: "0 16px 40px rgba(44, 34, 24, 0.24)",
+  },
+  dark: {
+    bg: "#181613",
+    surface: "#221f1b",
+    surfaceRaised: "#2b2722",
+    surfaceOverlay: "#302b25",
+    border: "#36312a",
+    borderStrong: "#7c7265",
+    text: "#f1ece4",
+    textSecondary: "#c0b6a8",
+    textMuted: "#9c9284",
+    accentFill: "#d97b62",
+    accentFillHover: "#e38c75",
+    onAccent: "#181613",
+    accentInk: "#eba08b",
+    accentSubtle: "#3a251f",
+    sageFill: "#8ea883",
+    onSage: "#181613",
+    danger: "#f08686",
+    shadowMd: "0 8px 24px rgba(0, 0, 0, 0.45)",
+    shadowLg: "0 18px 48px rgba(0, 0, 0, 0.58)",
+  },
+};
+
+const NOTE_BUTTON_STATES = {
+  idle: {
+    background: "rgba(24, 22, 19, 0.78)",
+    hoverBackground: "rgba(24, 22, 19, 0.92)",
+    borderColor: "rgba(217, 123, 98, 0.45)",
+    hoverBorderColor: "rgba(217, 123, 98, 0.85)",
+    color: "#f1ece4",
+  },
+  saving: {
+    background: "rgba(24, 22, 19, 0.86)",
+    hoverBackground: "rgba(24, 22, 19, 0.86)",
+    borderColor: "rgba(217, 123, 98, 0.65)",
+    hoverBorderColor: "rgba(217, 123, 98, 0.65)",
+    color: "#f1ece4",
+  },
+  saved: {
+    background: "rgba(79, 99, 70, 0.92)",
+    hoverBackground: "rgba(79, 99, 70, 0.92)",
+    borderColor: "rgba(142, 168, 131, 0.75)",
+    hoverBorderColor: "rgba(142, 168, 131, 0.75)",
+    color: "#ffffff",
+  },
+  retry: {
+    background: "rgba(181, 86, 63, 0.92)",
+    hoverBackground: "rgba(157, 71, 50, 0.96)",
+    borderColor: "rgba(217, 123, 98, 0.85)",
+    hoverBorderColor: "rgba(227, 140, 117, 0.95)",
+    color: "#ffffff",
+  },
+};
+
+function uiHelper() {
+  return typeof VISTILL_UI !== "undefined" ? VISTILL_UI : null;
+}
+
+function uiT(key, fallback, params) {
+  const ui = uiHelper();
+  return ui ? ui.t("en", key, params) : fallback;
+}
+
+function parseRgbLuminanceFallback(color) {
+  const match = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/.exec(
+    String(color || "").trim(),
+  );
+  if (!match) return null;
+  if (match[4] !== undefined && Number(match[4]) === 0) return null;
+  const [r, g, b] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+}
+
+function isPageDarkMode() {
+  const ui = uiHelper();
+  if (ui && typeof ui.detectPageDarkMode === "function") {
+    return ui.detectPageDarkMode(document, window);
+  }
+  try {
+    const root = document?.documentElement;
+    if (root?.hasAttribute?.("dark")) return true;
+    if (root?.getAttribute?.("data-theme") === "dark") return true;
+    if (document?.querySelector?.("ytd-app[dark], html.dark, body.dark")) return true;
+    if (document?.body && typeof window?.getComputedStyle === "function") {
+      const bg = window.getComputedStyle(document.body)?.backgroundColor;
+      const lum = parseRgbLuminanceFallback(bg);
+      if (lum !== null) return lum < 0.35;
+    }
+  } catch {
+    // Fall through to media query check.
+  }
+  try {
+    return Boolean(window?.matchMedia?.("(prefers-color-scheme: dark)")?.matches);
+  } catch {
+    return false;
+  }
+}
+
+function getContentPalette(pageDark = isPageDarkMode()) {
+  const ui = uiHelper();
+  if (ui && typeof ui.getPalette === "function") {
+    return ui.getPalette("auto", { pageDark });
+  }
+  return pageDark ? FALLBACK_PALETTES.dark : FALLBACK_PALETTES.light;
+}
+
+function applyDigestButtonTheme(button) {
+  if (!button) return;
+  const palette = getContentPalette();
+  button.style.background = digestButtonHovered ? palette.accentFillHover : palette.accentFill;
+  button.style.color = palette.onAccent;
+}
+
+function applyNoteButtonStyle(button, state = noteButtonState) {
+  noteButtonState = state;
+  if (!button) return;
+  const spec = NOTE_BUTTON_STATES[state] || NOTE_BUTTON_STATES.idle;
+  button.style.background = noteButtonHovered ? spec.hoverBackground : spec.background;
+  button.style.borderColor = noteButtonHovered ? spec.hoverBorderColor : spec.borderColor;
+  button.style.color = spec.color;
+  button.style.transform = noteButtonHovered && state !== "saving" ? "translateY(-1px)" : "translateY(0)";
+}
 
 const bilibiliSite = window.location.origin === "https://www.bilibili.com";
 const bilibiliPlayerSelector = ".bpx-player-video-area, .bpx-player-container, #bilibili-player, .bilibili-player";
@@ -156,7 +306,7 @@ function tryInjectNoteButton() {
 
     if (attempts >= maxAttempts) {
       debugLog(
-        "[Video Digest Content] Player container not found after retries, giving up",
+        "[Vistill] Player container not found after retries, giving up",
       );
       if (ytdNoteButtonRetryTimer) {
         clearInterval(ytdNoteButtonRetryTimer);
@@ -188,7 +338,7 @@ if (document.readyState === "loading") {
  * When they send key moments, we highlight them on the progress bar.
  */
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  debugLog("[Video Digest Content] Received message:", message.action, message);
+  debugLog("[Vistill] Received message:", message.action, message);
 
   if (message.action === "playerCardCommand") {
     const card = playerCard?.session === message.session ? playerCard :
@@ -230,13 +380,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false;
     }
     const info = extractVideoInfo();
-    debugLog("[Video Digest Content] Returning video info:", info);
+    debugLog("[Vistill] Returning video info:", info);
     sendResponse(info);
     return false; // Synchronous response
   }
 
   if (message.action === "highlightMoments") {
-    // Key moment markers disabled — chapters are shown in the side panel only.
+    // Key moment markers disabled; chapters are shown in the side panel only.
     sendResponse({ success: true });
     return false;
   }
@@ -259,7 +409,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.action === "seekTo") {
     // Jump the video to a specific timestamp
-    debugLog("[Video Digest Content] Seeking to:", message.seconds);
+    debugLog("[Vistill] Seeking to:", message.seconds);
     sendResponse({ success: seekToTimestamp(message.seconds) });
     return false;
   }
@@ -272,7 +422,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   // Unknown action - still send a response to prevent hanging
-  debugLog("[Video Digest Content] Unknown action:", message.action);
+  debugLog("[Vistill] Unknown action:", message.action);
   sendResponse({ success: false, error: "Unknown action" });
   return false;
 });
@@ -282,10 +432,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 // ============================================================
 
 /**
- * Injects a "Digest" button into YouTube's action bar.
- * The button appears next to Share, Save, etc. below the video.
- *
- * When clicked, it opens the Video Digest side panel.
+ * Injects the Vistill button into YouTube's action bar or Bilibili's video toolbar.
+ * When clicked, it opens the Vistill side panel.
  */
 function isVisibleDigestHost(element) {
   if (!element || !element.isConnected) return false;
@@ -343,27 +491,52 @@ function createDigestButton() {
   const digestButton = document.createElement("button");
   digestButton.id = "ytd-digest-button";
   digestButton.type = "button";
-  digestButton.setAttribute("aria-label", "Open Video Digest");
-  digestButton.innerHTML = `<span class="ytd-digest-label">Digest</span>`;
+  digestButton.setAttribute("aria-label", uiT("digestButtonAriaLabel", "Open Vistill"));
+  const label = uiT("digestButtonLabel", "Vistill");
+  digestButton.innerHTML = `${VISTILL_MARK_SVG}<span class="ytd-digest-label">${escapeHtmlForContent(label)}</span>`;
 
-  // Style the button — rounded pill in our terracotta accent, sized to sit
-  // comfortably among YouTube's native action buttons.
+  const palette = getContentPalette();
+  const geometry = bilibiliSite
+    ? {
+        gap: "5px",
+        padding: "0 10px",
+        height: "28px",
+        borderRadius: "7px",
+        fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
+        fontSize: "12.5px",
+        marginRight: "12px",
+      }
+    : {
+        gap: "7px",
+        padding: "0 16px",
+        height: "36px",
+        borderRadius: "18px",
+        fontFamily: '"Roboto", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+        fontSize: "14px",
+        marginRight: "8px",
+      };
+
+  // Platform-matched toolbar control without drop shadow so it integrates cleanly
+  // into YouTube's action row and Bilibili's compact video toolbar.
   digestButton.style.cssText = `
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    padding: 0 18px;
-    height: 36px;
+    justify-content: center;
+    gap: ${geometry.gap};
+    padding: ${geometry.padding};
+    height: ${geometry.height};
     border: none;
-    border-radius: 18px;
-    background: #c8674f;
-    color: white;
-    font-family: "Roboto", "Arial", sans-serif;
-    font-size: 14px;
+    border-radius: ${geometry.borderRadius};
+    background: ${palette.accentFill};
+    color: ${palette.onAccent};
+    font-family: ${geometry.fontFamily};
+    font-size: ${geometry.fontSize};
     font-weight: 600;
+    line-height: 1;
+    letter-spacing: -0.01em;
     cursor: pointer;
-    margin-right: 8px;
-    transition: background 0.2s, transform 0.1s;
+    margin-right: ${geometry.marginRight};
+    transition: background 0.18s ease, color 0.18s ease, transform 0.1s ease;
     flex: 0 0 auto;
     align-self: center;
     width: max-content;
@@ -372,14 +545,17 @@ function createDigestButton() {
     white-space: nowrap;
   `;
 
-  // Hover effects
+  digestButtonHovered = false;
+
   digestButton.addEventListener("mouseenter", () => {
-    digestButton.style.background = "#b25742";
+    digestButtonHovered = true;
+    applyDigestButtonTheme(digestButton);
     digestButton.style.transform = "scale(1.02)";
   });
 
   digestButton.addEventListener("mouseleave", () => {
-    digestButton.style.background = "#c8674f";
+    digestButtonHovered = false;
+    applyDigestButtonTheme(digestButton);
     digestButton.style.transform = "scale(1)";
   });
 
@@ -401,12 +577,12 @@ async function handlePlayerControlClick(event) {
   try {
     await chrome.runtime.sendMessage({ action: "openSidePanel" });
   } catch (error) {
-    console.error("[Video Digest] Failed to open side panel:", error);
+    console.error("[Vistill] Failed to open side panel:", error);
   }
 }
 
 /**
- * Reconciles the Digest button with YouTube's currently visible action row.
+ * Reconciles the Vistill button with YouTube's currently visible action row.
  * This is intentionally idempotent because YouTube rebuilds its watch page
  * during navigation and at responsive breakpoints.
  */
@@ -424,12 +600,13 @@ function injectDigestButton() {
 
   const actionsContainer = findDigestButtonHost();
   if (!actionsContainer) {
-    debugLog("[Video Digest Content] Visible actions container not found yet");
+    debugLog("[Vistill] Visible actions container not found yet");
     return false;
   }
 
   const digestButton = ytdDigestButton || createDigestButton();
   ytdDigestButton = digestButton;
+  applyDigestButtonTheme(digestButton);
 
   existingButtons.forEach((button) => {
     if (button !== digestButton) button.remove();
@@ -438,12 +615,12 @@ function injectDigestButton() {
   if (digestButton.parentElement !== actionsContainer) {
     // YouTube turns #actions-inner into a vertical flex column at narrow
     // breakpoints. A direct child there stretches into a full-width second
-    // row, so keep Digest inside the native horizontal button group and
+    // row, so keep Vistill inside the native horizontal button group and
     // prepend it to preserve visibility when space is limited.
     actionsContainer.insertBefore(digestButton, actionsContainer.firstChild);
   }
 
-  debugLog("[Video Digest Content] Digest button reconciled");
+  debugLog("[Vistill] Digest button reconciled");
   return true;
 }
 
@@ -514,7 +691,7 @@ function injectNoteButton() {
 
   if (!playerContainer) {
     debugLog(
-      "[Video Digest Content] Player container not found yet, will retry",
+      "[Vistill] Player container not found yet, will retry",
     );
     return;
   }
@@ -524,44 +701,52 @@ function injectNoteButton() {
     playerContainer.style.position = "relative";
   }
 
-  debugLog("[Video Digest Content] Injecting note button");
+  debugLog("[Vistill] Injecting note button");
 
-  // Create the note button — a soft rounded pill that floats over the player
+  // Create the note button as a sleek dark translucent scrim pill over the player
   existingButton?.remove();
   const noteButton = document.createElement("button");
+  noteButton.type = "button";
   noteButton.id = "ytd-note-button";
   noteButton.disabled = false;
+  noteButtonState = "idle";
+  noteButtonHovered = false;
   noteButton.innerHTML = `
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="margin-right: 7px;">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M12 20h9"></path>
       <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
     </svg>
-    <span>Note</span>
+    <span>${escapeHtmlForContent(uiT("playerNoteLabel", "Note"))}</span>
   `;
 
-  // Soft rounded pill in the terracotta accent, with a gentle shadow.
+  // Translucent scrim pill with subtle warm terracotta edge and blur.
   // Start hidden; visibility is controlled by mouse activity.
   noteButton.style.cssText = `
     position: absolute;
     top: 16px;
     right: 16px;
     z-index: 9999;
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    padding: 9px 16px;
-    background: #c8674f;
-    color: white;
-    border: none;
+    gap: 6px;
+    padding: 8px 14px;
+    background: rgba(24, 22, 19, 0.78);
+    color: #f1ece4;
+    border: 1px solid rgba(217, 123, 98, 0.45);
     border-radius: 999px;
-    font-family: system-ui, -apple-system, "Roboto", sans-serif;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     font-size: 13px;
     font-weight: 600;
-    letter-spacing: 0.2px;
+    letter-spacing: 0.01em;
+    line-height: 1.2;
+    white-space: nowrap;
     cursor: pointer;
-    transition: opacity 0.18s ease, transform 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+    transition: opacity 0.18s ease, transform 0.18s ease, background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
     opacity: 0;
     pointer-events: none;
-    box-shadow: 0 4px 14px rgba(0,0,0,0.3);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
   `;
 
   ytdNoteButton = noteButton;
@@ -584,22 +769,22 @@ function injectNoteButton() {
     hideNoteButton();
   });
 
-  // Hover effect — lift slightly
+  // Hover effect: deepen scrim and lift slightly
   noteButton.addEventListener("mouseenter", () => {
-    noteButton.style.background = "#b25742";
-    noteButton.style.boxShadow = "0 6px 18px rgba(0,0,0,0.35)";
-    noteButton.style.transform = "translateY(-1px)";
+    noteButtonHovered = true;
+    applyNoteButtonStyle(noteButton);
+    noteButton.style.boxShadow = "0 6px 18px rgba(0, 0, 0, 0.36)";
   });
 
   noteButton.addEventListener("mouseleave", () => {
-    noteButton.style.background = "#c8674f";
-    noteButton.style.boxShadow = "0 4px 14px rgba(0,0,0,0.3)";
-    noteButton.style.transform = "translateY(0)";
+    noteButtonHovered = false;
+    applyNoteButtonStyle(noteButton);
+    noteButton.style.boxShadow = "0 4px 14px rgba(0, 0, 0, 0.28)";
   });
 
   if (noteButton.parentElement !== playerContainer) playerContainer.appendChild(noteButton);
 
-  debugLog("[Video Digest Content] Note button injected");
+  debugLog("[Vistill] Note button injected");
 }
 
 function showNoteButton() {
@@ -672,13 +857,13 @@ function readVisibleCaption(video, videoId) {
 function captureVideoFrame(video) {
   const unavailable = (reason) => ({ screenshot: null, screenshotError: reason });
   if (video.localName === "bwp-video") {
-    return unavailable("This video decoder cannot share a frame. You can still save a timestamp and your thoughts.");
+    return unavailable(uiT("frameErrorDecoder", "This video decoder cannot share a frame. You can still save a timestamp and your thoughts."));
   }
   if (video.mediaKeys) {
-    return unavailable("This video uses protected playback. You can still save a timestamp and your thoughts.");
+    return unavailable(uiT("frameErrorProtected", "This video uses protected playback. You can still save a timestamp and your thoughts."));
   }
   if (!video.videoWidth || !video.videoHeight || video.readyState < 2) {
-    return unavailable("The video frame is not ready. Play the video and open a new note to capture it.");
+    return unavailable(uiT("frameErrorNotReady", "The video frame is not ready. Play the video and open a new note to capture it."));
   }
   try {
     const canvas = document.createElement("canvas");
@@ -692,9 +877,9 @@ function captureVideoFrame(video) {
         return { screenshot: image, screenshotError: "" };
       }
     }
-    return unavailable("This frame could not be compressed. You can still save your note.");
+    return unavailable(uiT("frameErrorCompress", "This frame could not be compressed. You can still save your note."));
   } catch {
-    return unavailable("The player blocked access to this frame. You can still save a timestamp and your thoughts.");
+    return unavailable(uiT("frameErrorBlocked", "The player blocked access to this frame. You can still save a timestamp and your thoughts."));
   }
 }
 
@@ -714,7 +899,7 @@ async function saveCurrentNote(noteButton = ytdNoteButton) {
   if (!isDisplayedVideo(video, videoId)) return;
   const time = readPlayerClock(video, "currentTime", ".bpx-player-ctrl-time-current");
   if (time === null) {
-    showNoteToast(null, "The player time is not available yet. Play the video and try again.");
+    showNoteToast(null, uiT("toastPlayerTimeUnavailable", "The player time is not available yet. Play the video and try again."));
     return;
   }
   const playbackTime = Math.max(0, Math.floor(time));
@@ -741,7 +926,7 @@ async function saveCurrentNote(noteButton = ytdNoteButton) {
   } catch (error) {
     card.frame?.remove();
     card.frame = null;
-    console.warn("[Video Digest] Could not open note editor:", error);
+    console.warn("[Vistill] Could not open note editor:", error);
   }
   const outcome = await card.result;
   if (!card.frame) {
@@ -749,7 +934,7 @@ async function saveCurrentNote(noteButton = ytdNoteButton) {
     try {
       showNoteToast(outcome.note, outcome.error);
     } catch (error) {
-      console.warn("[Video Digest] Could not display note feedback:", error);
+      console.warn("[Vistill] Could not display note feedback:", error);
     }
   }
 }
@@ -760,7 +945,8 @@ function startPlayerCapture(card) {
   const label = button?.querySelector("span");
   if (label) {
     button.disabled = true;
-    label.textContent = "SAVING...";
+    label.textContent = uiT("playerNoteSaving", "Saving...");
+    applyNoteButtonStyle(button, "saving");
   }
   card.failed = false;
   card.result = (async () => {
@@ -768,24 +954,27 @@ function startPlayerCapture(card) {
     try {
       const response = await chrome.runtime.sendMessage(card.capture);
       if (!response?.success || !response.note) {
-        throw new Error(response?.message || response?.error || "Could not save this excerpt. Try again.");
+        throw new Error(response?.message || response?.error || uiT("couldNotSaveExcerpt", "Could not save the excerpt. Try again."));
       }
       result = { success: true, note: response.note, ...card.frameCapture, screenshotSeconds: card.screenshotSeconds };
     } catch (error) {
+      const site = bilibiliSite ? "Bilibili" : "YouTube";
       const message = /extension context invalidated/i.test(error.message)
-        ? `Refresh this ${bilibiliSite ? "Bilibili" : "YouTube"} tab, then save the note again.`
-        : error.message || "Could not save this excerpt. Try again.";
+        ? uiT("toastRefreshTab", `Refresh this ${site} tab, then save the note again.`, { site })
+        : error.message || uiT("couldNotSaveExcerpt", "Could not save the excerpt. Try again.");
       card.failed = true;
       result = { success: false, error: message };
     }
     if (label && request === playerButtonRequest) {
-      label.textContent = result.success ? "SAVED" : "TRY AGAIN";
+      label.textContent = result.success
+        ? uiT("playerNoteSaved", "Saved")
+        : uiT("playerNoteRetry", "Try again");
       button.title = result.error || "";
-      button.style.background = result.success ? "#7c8b6f" : "#c8674f";
+      applyNoteButtonStyle(button, result.success ? "saved" : "retry");
       setTimeout(() => {
         if (request !== playerButtonRequest) return;
-        label.textContent = "Note";
-        button.style.background = "#c8674f";
+        label.textContent = uiT("playerNoteLabel", "Note");
+        applyNoteButtonStyle(button, "idle");
         button.disabled = false;
       }, 1200);
     }
@@ -796,21 +985,26 @@ function startPlayerCapture(card) {
 function mountPlayerCard(card) {
   const frame = document.createElement("iframe");
   frame.id = "ytd-note-card";
-  frame.title = "Edit Video Digest note";
+  frame.title = uiT("noteCardPageTitle", "Edit Vistill note");
   frame.popover = "manual";
   frame.src = chrome.runtime.getURL("note-card.html");
-  // Send the private routing token and a separate draft key to this frame.
-  // Neither is exposed in the host DOM or the frame URL.
+  const pageDark = isPageDarkMode();
+  const palette = getContentPalette(pageDark);
+  // Send the private routing token, separate draft key, and detected page theme.
+  // None are exposed in the host DOM or the frame URL.
   frame.addEventListener("load", () => {
     const origin = chrome.runtime.getURL("").slice(0, -1);
-    frame.contentWindow.postMessage({ type: "ytd-open-note", session: card.session, draftId: card.draftId }, origin);
+    frame.contentWindow.postMessage(
+      { type: "ytd-open-note", session: card.session, draftId: card.draftId, pageDark: isPageDarkMode() },
+      origin,
+    );
   });
   frame.style.cssText = `
     position: fixed; inset: auto; margin: 0; padding: 0;
     width: min(370px, calc(100vw - 24px)); height: min(465px, calc(100vh - 24px));
     max-width: none; max-height: none; box-sizing: border-box;
-    border: 1px solid #ddd4c4; border-radius: 14px; background: #fff;
-    box-shadow: 0 12px 40px rgba(30, 24, 16, .28); z-index: 2147483647;
+    border: 1px solid ${palette.border}; border-radius: 16px; background: ${palette.surface};
+    box-shadow: ${palette.shadowLg}; z-index: 2147483647;
   `;
   card.frame = frame;
   (document.fullscreenElement || document.body).appendChild(frame);
@@ -867,8 +1061,8 @@ function reconcileBilibiliCard(videoId) {
     if (ytdNoteButton) {
       ytdNoteButton.disabled = false;
       const label = ytdNoteButton.querySelector("span");
-      if (label) label.textContent = "Note";
-      ytdNoteButton.style.background = "#c8674f";
+      if (label) label.textContent = uiT("playerNoteLabel", "Note");
+      applyNoteButtonStyle(ytdNoteButton, "idle");
     }
   }
   if (!playerCard && suspendedCards.has(videoId)) {
@@ -903,27 +1097,33 @@ function showNoteToast(note, failure) {
   const existing = document.getElementById("ytd-note-toast");
   if (existing) existing.remove();
 
+  const palette = getContentPalette(isPageDarkMode());
   const toast = document.createElement("div");
   toast.id = "ytd-note-toast";
   toast.setAttribute("role", failure ? "alert" : "status");
   if (failure) {
-    toast.textContent = "Note could not be saved. " + failure;
+    toast.textContent = uiT("toastNoteFailed", "Note could not be saved. " + failure, { reason: failure });
   } else {
+    const savedHeading = escapeHtmlForContent(uiT("toastNoteSaved", "Note saved"));
+    const copyLinkLabel = escapeHtmlForContent(uiT("toastCopyLink", "Copy link"));
     toast.innerHTML = `
-    <div style="font-weight: 700; margin-bottom: 6px; color: #c8674f;">Note saved</div>
-    <div style="font-size: 12px; color: #6b6258; margin-bottom: 8px;">${escapeHtmlForContent(note.timestamp)} — ${escapeHtmlForContent(note.videoTitle)}</div>
-    <div style="font-size: 13px; line-height: 1.55; color: #2e2a24;">"${escapeHtmlForContent(note.text)}"</div>
-    <div style="margin-top: 4px; font-size: 11px;">
-      <a href="${escapeHtmlForContent(note.timestampedUrl)}" style="color: #c8674f; font-weight: 600; text-decoration: none;">Copy link</a>
+    <div style="font-weight: 700; font-size: 13px; margin-bottom: 6px; color: ${palette.accentInk};">${savedHeading}</div>
+    <div style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: ${palette.textSecondary}; margin-bottom: 8px;">
+      <span style="flex: none; font-family: ui-monospace, 'SF Mono', 'Menlo', 'Consolas', monospace; font-size: 11px; font-weight: 600; color: ${palette.accentInk}; background: ${palette.accentSubtle}; padding: 1px 7px; border-radius: 999px;">${escapeHtmlForContent(note.timestamp)}</span>
+      <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtmlForContent(note.videoTitle)}</span>
+    </div>
+    <div style="font-size: 13px; line-height: 1.55; color: ${palette.text}; border-left: 3px solid ${palette.accentFill}; padding-left: 10px;">"${escapeHtmlForContent(note.text)}"</div>
+    <div style="margin-top: 8px; font-size: 11.5px;">
+      <a href="${escapeHtmlForContent(note.timestampedUrl)}" style="color: ${palette.accentInk}; font-weight: 600; text-decoration: none;">${copyLinkLabel}</a>
     </div>
     `;
     toast.querySelector("a").addEventListener("click", async (e) => {
       e.preventDefault();
       try {
         await navigator.clipboard.writeText(note.timestampedUrl);
-        e.target.textContent = "Copied";
+        e.target.textContent = uiT("copied", "Copied");
       } catch (err) {
-        console.error("Copy failed:", err);
+        console.error("[Vistill] Copy failed:", err);
       }
     });
   }
@@ -933,14 +1133,17 @@ function showNoteToast(note, failure) {
     bottom: 20px;
     right: 20px;
     z-index: 999999;
-    background: #ffffff;
-    color: #2e2a24;
-    border: 1px solid #ece5d9;
-    border-radius: 14px;
-    padding: 16px 20px;
+    background: ${palette.surfaceOverlay || palette.surface};
+    color: ${palette.text};
+    border: 1px solid ${palette.border};
+    ${failure ? `border-left: 3px solid ${palette.danger};` : ""}
+    border-radius: 16px;
+    padding: 14px 18px;
     max-width: 350px;
-    box-shadow: 0 12px 32px rgba(50, 42, 32, 0.2);
-    font-family: system-ui, -apple-system, "Roboto", sans-serif;
+    box-shadow: ${palette.shadowLg};
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
     animation: ytdSlideIn 0.3s ease;
   `;
 
@@ -972,7 +1175,7 @@ function showNoteToast(note, failure) {
 
 /**
  * Reads the video title, channel name, and description directly from YouTube's page.
- * These are just sitting in the HTML — we grab them from the DOM elements.
+ * These are available in the HTML and read directly from the DOM elements.
  */
 function extractVideoInfo() {
   if (bilibiliSite) {
@@ -999,7 +1202,7 @@ function extractVideoInfo() {
   // Video duration from the video element
   const videoElement = document.querySelector("video.html5-main-video");
 
-  // Video description — YouTube has this in a few possible places
+  // Video description can live in a few possible places on YouTube
   const descriptionElement = document.querySelector(
     "#description-inner, " +
       "ytd-watch-metadata #description yt-attributed-string, " +
@@ -1020,17 +1223,8 @@ function extractVideoInfo() {
 // ============================================================
 
 /**
- * Adds colored marker dots to YouTube's video progress bar
- * at the positions of key moments identified by the AI provider.
- *
- * How it works:
- * - YouTube's progress bar is a <div> element with a known class
- * - We calculate each moment's position as a percentage of total duration
- * - We inject small colored <div> elements at those positions
- * - The markers are absolutely positioned on top of the progress bar
- *
- * This is a "bonus feature" — it gives you a visual preview
- * of where the good stuff is in the video.
+ * Legacy placeholder for progress bar markers.
+ * Chapters live only in the side panel.
  */
 function highlightKeyMoments(moments, videoDuration) {
   // Disabled: no timeline markers. Chapters live only in the side panel.
@@ -1067,9 +1261,12 @@ function seekToTimestamp(seconds) {
 }
 
 function escapeHtmlForContent(text) {
-  const div = document.createElement("div");
-  div.textContent = text || "";
-  return div.innerHTML;
+  return String(text ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 // ============================================================
@@ -1077,14 +1274,10 @@ function escapeHtmlForContent(text) {
 // ============================================================
 
 /**
- * YouTube is a "Single Page Application" (SPA). This means when you
- * click on a new video, the page doesn't fully reload — YouTube
- * dynamically swaps out the content. So our content script stays alive
- * but needs to detect when the video changes.
- *
- * We watch for URL changes using the `yt-navigate-finish` event,
- * which YouTube fires after navigation completes. When that happens,
- * we clean up old markers and re-inject the button.
+ * YouTube is a "Single Page Application" (SPA). When you click on a new
+ * video, the page does not fully reload; YouTube dynamically swaps out the
+ * content. Our content script stays alive and detects video changes via
+ * `yt-navigate-finish`, then cleans up old controls and re-injects them.
  */
 document.addEventListener("yt-navigate-finish", () => {
   syncPlayerCard();
@@ -1097,6 +1290,7 @@ document.addEventListener("yt-navigate-finish", () => {
     .querySelectorAll("#ytd-digest-button")
     .forEach((button) => button.remove());
   ytdDigestButton = null;
+  digestButtonHovered = false;
   if (digestButtonReconcileTimer) {
     clearTimeout(digestButtonReconcileTimer);
     digestButtonReconcileTimer = null;
@@ -1107,6 +1301,8 @@ document.addEventListener("yt-navigate-finish", () => {
 
   // Reset note button state
   ytdNoteButton = null;
+  noteButtonState = "idle";
+  noteButtonHovered = false;
   clearTimeout(ytdNoteButtonTimer);
   ytdNoteButtonTimer = null;
   if (ytdNoteButtonRetryTimer) {

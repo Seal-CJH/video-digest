@@ -3,69 +3,115 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Video Digest</title>
+    <title>Vistill</title>
+    <link rel="stylesheet" href="tokens.css" />
     <link rel="stylesheet" href="sidepanel.css" />
   </head>
   <body>
     <!-- HEADER -->
-    <!-- Note: the panel's own "Video Digest" title is shown by Chrome's side-panel
-         title bar, so we don't repeat a logo here. -->
+    <!-- Chrome's side-panel title bar displays the Vistill name and icon,
+         so the panel header prioritizes the active video and controls. -->
     <div class="header">
       <div class="header-top">
-        <!-- Video info -->
         <div class="video-info" id="videoInfo" style="display: none">
           <div class="video-title" id="videoTitle"></div>
-          <div class="video-channel" id="videoChannel"></div>
         </div>
-        <div class="header-actions">
+        <button
+          class="settings-btn"
+          id="settingsBtn"
+          type="button"
+          title="Open Vistill settings"
+          aria-label="Open Vistill settings"
+        >
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Compact creator + universal language strip (stays above #tabsNav in DOM) -->
+      <div class="header-meta-row" id="headerMetaRow" style="display: none">
+        <div class="video-channel" id="videoChannel"></div>
+        <div
+          class="transcript-mode-control global-language-control"
+          id="transcriptModeControl"
+          role="group"
+          aria-label="Content language"
+          style="display: none"
+        >
           <button
-            class="settings-btn"
-            id="settingsBtn"
+            class="transcript-mode-btn active"
             type="button"
-            title="Open Video Digest settings"
-            aria-label="Open Video Digest settings"
-          >
-            Settings
-          </button>
-          <div
-            class="transcript-mode-control global-language-control"
-            id="transcriptModeControl"
-            role="group"
-            aria-label="Content language"
-            style="display: none"
-          >
-            <button
-              class="transcript-mode-btn active"
-              type="button"
-              data-transcript-mode="original"
-              aria-pressed="true"
-            >Original</button>
-            <button
-              class="transcript-mode-btn"
-              type="button"
-              data-transcript-mode="zh"
-              aria-pressed="false"
-            >中文</button>
-            <button
-              class="transcript-mode-btn"
-              type="button"
-              data-transcript-mode="bilingual"
-              aria-pressed="false"
-            >双语</button>
-            <span
-              class="translation-spinner"
-              id="langSpinner"
-              aria-label="Translating"
-            ></span>
-          </div>
+            data-transcript-mode="original"
+            aria-pressed="true"
+          >Original</button>
+          <button
+            class="transcript-mode-btn"
+            type="button"
+            data-transcript-mode="zh"
+            aria-pressed="false"
+          >中文</button>
+          <button
+            class="transcript-mode-btn"
+            type="button"
+            data-transcript-mode="bilingual"
+            aria-pressed="false"
+          >双语</button>
+          <span
+            class="translation-spinner"
+            id="langSpinner"
+            aria-label="Translating"
+          ></span>
         </div>
       </div>
 
       <!-- Tab navigation -->
-      <div class="tabs" id="tabsNav" style="display: none">
-        <button class="tab active" data-tab="transcript">Transcript</button>
-        <button class="tab" data-tab="overview">Overview</button>
-        <button class="tab" data-tab="notes">Notes</button>
+      <div
+        class="tabs"
+        id="tabsNav"
+        role="tablist"
+        aria-label="Vistill views"
+        style="display: none"
+      >
+        <button
+          class="tab active"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          data-tab="transcript"
+        >
+          <span class="tab-label" data-i18n="tabTranscript">Transcript</span>
+        </button>
+        <button
+          class="tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          data-tab="overview"
+        >
+          <span class="tab-label" data-i18n="tabOverview">Overview</span>
+        </button>
+        <button
+          class="tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          data-tab="notes"
+        >
+          <span class="tab-label" data-i18n="tabNotes">Notes</span>
+          <span class="tab-count" id="notesTabCount" hidden>0</span>
+        </button>
       </div>
     </div>
 
@@ -73,10 +119,22 @@
     <div class="content" id="contentArea">
       <!-- WELCOME STATE -->
       <div id="welcomeState" class="welcome-container">
-        <div class="welcome-icon" aria-hidden="true"></div>
-        <div class="welcome-title">Ready to Digest</div>
-        <div class="welcome-desc">
-          Open a YouTube or Bilibili video and click the extension icon.
+        <div class="welcome-icon" aria-hidden="true">
+          <svg width="72" height="72" viewBox="0 0 128 128" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="vistill-badge-bg" x1="16" y1="8" x2="112" y2="122" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#CC664C"/>
+                <stop offset="100%" stop-color="#B34F38"/>
+              </linearGradient>
+            </defs>
+            <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#vistill-badge-bg)"/>
+            <path fill-rule="evenodd" clip-rule="evenodd" d="M27 32C27 25.4 32.4 20 39 20H72V40C72 45.5 76.5 50 82 50H101V96C101 102.6 95.6 108 89 108H39C32.4 108 27 102.6 27 96V32ZM51 54.6C51 51.3 54.6 49.3 57.4 51L79.6 64.4C82.3 66 82.3 70 79.6 71.6L57.4 85C54.6 86.7 51 84.7 51 81.4V54.6Z" fill="#FCF9F4"/>
+            <path d="M80 20.8L100.2 41H83C81.3 41 80 39.7 80 38V20.8Z" fill="#FCF9F4"/>
+          </svg>
+        </div>
+        <div class="welcome-title" data-i18n="welcomeTitle">Ready to Distill</div>
+        <div class="welcome-desc" data-i18n="welcomeDesc">
+          Open a YouTube or Bilibili video and click Vistill or the extension icon.
         </div>
       </div>
 
@@ -84,8 +142,10 @@
       <div id="loadingState" style="display: none">
         <div class="loading-container">
           <div class="loading-bar"></div>
-          <div class="loading-text" id="loadingText">Fetching transcript</div>
-          <div class="loading-subtext" id="loadingSubtext">
+          <div class="loading-text" id="loadingText" data-i18n="loadingFetchingTranscript">
+            Fetching transcript
+          </div>
+          <div class="loading-subtext" id="loadingSubtext" data-i18n="loadingExtractingCaptions">
             Extracting captions from video...
           </div>
         </div>
@@ -99,20 +159,33 @@
           <div class="error-message" id="errorMessage">
             Something went wrong.
           </div>
-          <button class="error-btn" id="errorBtn">Try Again</button>
+          <div class="error-actions">
+            <button class="error-btn" id="errorBtn" type="button">Try Again</button>
+            <button
+              class="error-secondary-btn"
+              id="errorNotesBtn"
+              type="button"
+              data-i18n="openNotes"
+              hidden
+            >
+              Open Notes
+            </button>
+          </div>
         </div>
       </div>
 
       <!-- RESULTS -->
       <div id="resultsState" style="display: none">
         <!-- TAB: Transcript (default - no LLM required) -->
-        <div class="tab-panel active" data-panel="transcript">
+        <div class="tab-panel active" data-panel="transcript" role="tabpanel">
           <div class="section">
             <div class="section-header transcript-section-header">
-              <div class="section-title">Full Transcript</div>
+              <div class="section-title" data-i18n="fullTranscript">Full Transcript</div>
               <div class="transcript-actions">
-                <button class="enhance-btn" id="copyTranscriptBtn">Copy</button>
-                <button class="enhance-btn" id="exportTranscriptBtn">
+                <button class="enhance-btn" id="copyTranscriptBtn" type="button" data-i18n="copy">
+                  Copy
+                </button>
+                <button class="enhance-btn" id="exportTranscriptBtn" type="button" data-i18n="export">
                   Export
                 </button>
               </div>
@@ -132,7 +205,9 @@
                 id="transcriptSearchInput"
                 type="search"
                 placeholder="Search words or phrases"
+                data-i18n-placeholder="searchPlaceholder"
                 aria-label="Search transcript"
+                data-i18n-aria-label="searchAriaLabel"
                 aria-controls="transcriptList"
                 autocomplete="off"
                 spellcheck="false"
@@ -142,7 +217,9 @@
                 id="transcriptSearchClearBtn"
                 type="button"
                 aria-label="Clear transcript search"
+                data-i18n-aria-label="searchClearAria"
                 title="Clear search"
+                data-i18n-title="searchClear"
                 hidden
               >
                 &times;
@@ -156,12 +233,15 @@
                 class="transcript-search-nav"
                 role="group"
                 aria-label="Search results"
+                data-i18n-aria-label="searchResultsLabel"
               >
                 <button
                   id="transcriptSearchPrevBtn"
                   type="button"
                   aria-label="Previous transcript match"
+                  data-i18n-aria-label="searchPrevAria"
                   title="Previous match (Shift + Enter)"
+                  data-i18n-title="searchPrevTitle"
                   disabled
                 >
                   &#8593;
@@ -170,7 +250,9 @@
                   id="transcriptSearchNextBtn"
                   type="button"
                   aria-label="Next transcript match"
+                  data-i18n-aria-label="searchNextAria"
                   title="Next match (Enter)"
+                  data-i18n-title="searchNextTitle"
                   disabled
                 >
                   &#8595;
@@ -183,19 +265,12 @@
         </div>
 
         <!-- TAB: Overview (chapters + key quotes) - requires LLM -->
-        <div class="tab-panel" data-panel="overview">
+        <div class="tab-panel" data-panel="overview" role="tabpanel">
           <!-- Chapters -->
           <div class="section">
-            <div class="section-title">Chapters</div>
+            <div class="section-title" data-i18n="chapters">Chapters</div>
             <ul class="chapter-list" id="chapterList">
-              <li
-                class="chapter-item"
-                style="
-                  color: var(--text-muted);
-                  cursor: default;
-                  border-color: var(--border);
-                "
-              >
+              <li class="status-card status-card-muted" data-i18n="chaptersPlaceholder">
                 Chapters will appear here
               </li>
             </ul>
@@ -203,53 +278,58 @@
 
           <!-- Key Quotes -->
           <div class="section">
-            <div class="section-title">Key Quotes</div>
+            <div class="section-title" data-i18n="keyQuotes">Key Quotes</div>
             <div id="quotesList">
-              <div
-                class="quote-item"
-                style="
-                  color: var(--text-muted);
-                  border-left-color: var(--border);
-                  cursor: default;
-                "
-              >
-                <div class="quote-text" style="font-style: normal">
-                  Preparing key quotes…
-                </div>
+              <div class="status-card status-card-muted" data-i18n="quotesPlaceholder">
+                Preparing key quotes...
               </div>
             </div>
           </div>
         </div>
 
         <!-- TAB: Notes -->
-        <div class="tab-panel" data-panel="notes">
+        <div class="tab-panel" data-panel="notes" role="tabpanel">
           <div class="section">
             <div class="section-header">
-              <div class="section-title">Saved Notes</div>
+              <div class="section-title" data-i18n="savedNotes">Saved Notes</div>
               <div class="notes-filter">
                 <button
                   class="enhance-btn active"
                   id="notesFilterThis"
+                  type="button"
                   aria-pressed="true"
+                  data-i18n="thisVideo"
                 >
                   This Video
                 </button>
                 <button
                   class="enhance-btn"
                   id="notesFilterAll"
+                  type="button"
                   aria-pressed="false"
+                  data-i18n="allNotes"
                 >
                   All Notes
                 </button>
               </div>
             </div>
             <div class="notes-tools" id="notesTools" hidden>
-              <label for="notesTopicFilter">Topic</label>
-              <select id="notesTopicFilter"><option value="null">All topics</option></select>
-              <button class="note-action-btn" id="exportNotesBtn" type="button" disabled
-                title="Export the selected topics for Obsidian">Export .md</button>
+              <div class="notes-topic-wrap" id="notesTopicWrap">
+                <label for="notesTopicFilter" data-i18n="topicLabel">Topic</label>
+                <select id="notesTopicFilter"><option value="null">All topics</option></select>
+              </div>
+              <button
+                class="note-action-btn notes-export-btn"
+                id="exportNotesBtn"
+                type="button"
+                disabled
+                title="Export notes as Markdown for Obsidian"
+                data-i18n-title="exportTooltip"
+              >
+                Export .md
+              </button>
             </div>
-            <p class="notes-intro" id="notesIntro">
+            <p class="notes-intro" id="notesIntro" data-i18n="notesIntroDefault">
               Press N in the player, or use Add note on a transcript passage.
             </p>
             <p id="notesStatus" class="notes-status" role="status"></p>
@@ -261,33 +341,64 @@
 
     <dialog class="note-editor" id="noteEditor" aria-labelledby="noteEditorHeading">
       <form id="noteEditForm">
-        <h2 id="noteEditorHeading">Edit note</h2>
-        <p class="note-source" id="noteEditorSource"></p>
-        <blockquote id="noteEditorQuote" class="note-text"></blockquote>
-        <label for="noteAnnotation">Your thoughts</label>
-        <textarea id="noteAnnotation" rows="4" placeholder="What do you want to remember?" autofocus></textarea>
-        <label for="noteTopic">Topic <span id="noteTopicOrigin" aria-live="polite"></span></label>
-        <input id="noteTopic" list="noteTopicSuggestions" autocomplete="off"
-          placeholder="Auto-file or enter a topic" />
+        <div class="dialog-header">
+          <h2 id="noteEditorHeading" data-i18n="editorHeadingEdit">Edit note</h2>
+        </div>
+        <div class="note-editor-source-box">
+          <p class="note-source" id="noteEditorSource"></p>
+          <blockquote id="noteEditorQuote" class="note-text"></blockquote>
+        </div>
+        <label for="noteAnnotation" data-i18n="yourThoughts">Your thoughts</label>
+        <textarea
+          id="noteAnnotation"
+          rows="4"
+          placeholder="What do you want to remember?"
+          data-i18n-placeholder="thoughtsPlaceholder"
+          autofocus
+        ></textarea>
+        <label for="noteTopic">
+          <span data-i18n="topicLabel">Topic</span>
+          <span id="noteTopicOrigin" class="topic-origin-badge" aria-live="polite"></span>
+        </label>
+        <input
+          id="noteTopic"
+          list="noteTopicSuggestions"
+          autocomplete="off"
+          placeholder="Auto-file or enter a topic"
+          data-i18n-placeholder="topicPlaceholder"
+        />
         <datalist id="noteTopicSuggestions"></datalist>
         <p id="noteEditorStatus" class="notes-status" role="status"></p>
         <div class="note-editor-actions">
-          <button class="note-action-btn" id="cancelNoteEdit" type="button">Cancel</button>
-          <button class="note-action-btn" id="saveNoteEdit" type="submit">Save changes</button>
+          <button class="note-action-btn" id="cancelNoteEdit" type="button" data-i18n="cancel">
+            Cancel
+          </button>
+          <button class="note-action-btn note-primary-btn" id="saveNoteEdit" type="submit" data-i18n="saveChanges">
+            Save changes
+          </button>
         </div>
       </form>
     </dialog>
 
-    <!-- Auto-scroll follow button — appears when user scrolls away from playback position -->
+    <!-- Non-blocking 5-second undo delete toast -->
+    <div class="undo-toast" id="notesUndoToast" role="status" aria-live="polite" hidden>
+      <span id="notesUndoMessage" data-i18n="noteDeleted">Note deleted</span>
+      <button class="undo-btn" id="notesUndoBtn" type="button" data-i18n="undo">Undo</button>
+    </div>
+
+    <!-- Auto-scroll follow button when user scrolls away from playback position -->
     <button
       class="follow-playback-btn"
       id="followPlaybackBtn"
+      type="button"
+      data-i18n="followPlayback"
       style="display: none"
     >
       Follow playback
     </button>
 
     <script src="settings.js"></script>
+    <script src="i18n.js"></script>
     <script src="digest-cache.js"></script>
     <script src="zip-store.js"></script>
     <script src="notes-markdown.js"></script>

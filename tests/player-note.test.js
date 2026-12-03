@@ -8,7 +8,7 @@ const path = require("node:path");
 const source = fs.readFileSync(path.join(__dirname, "../content.js"), "utf8");
 const videoId = "abcdefghijk";
 
-function player(receive, { failToast = false, captions = [], pageUrl, frame = false, blockedFrame = false, wasm = false, paused = false, wasmButtonLabel } = {}) {
+function player(receive, { failToast = false, captions = [], pageUrl, frame = false, blockedFrame = false, wasm = false, paused = false, wasmButtonLabel, dark = false, includeUi = false } = {}) {
   const elements = new Map();
   const errors = [];
   const documentListeners = {};
@@ -17,7 +17,7 @@ function player(receive, { failToast = false, captions = [], pageUrl, frame = fa
   function element() {
     return {
       style: {}, listeners: {}, innerHTML: "", textContent: "",
-      contentWindow: { postMessage(data, origin) { this.session = data.session; this.origin = origin; } },
+      contentWindow: { postMessage(data, origin) { this.session = data.session; this.origin = origin; this.message = data; } },
       addEventListener(type, callback) { this.listeners[type] = callback; },
       appendChild(child) { child.isConnected = true; elements.set(child.id, child); },
       querySelector(selector) {
@@ -61,6 +61,7 @@ function player(receive, { failToast = false, captions = [], pageUrl, frame = fa
   const context = vm.createContext({
     crypto: webcrypto,
     YTD_SETTINGS: require("../settings.js"),
+    ...(includeUi ? { VISTILL_UI: require("../i18n.js") } : {}),
     chrome: { runtime: {
       id: "test-extension", getURL: (file) => "chrome-extension://test-extension/" + file,
       sendMessage: receive, onMessage: { addListener(listener) { onMessage = listener; } },
@@ -72,6 +73,10 @@ function player(receive, { failToast = false, captions = [], pageUrl, frame = fa
     },
     document: {
       readyState: "loading", removeEventListener() {},
+      documentElement: {
+        hasAttribute(name) { return dark && name === "dark"; },
+        getAttribute(name) { return dark && name === "data-theme" ? "dark" : null; },
+      },
       addEventListener(type, callback) { documentListeners[type] = callback; },
       head: element(),
       body: { appendChild(child) {
@@ -99,6 +104,7 @@ function player(receive, { failToast = false, captions = [], pageUrl, frame = fa
       getElementById: (id) => elements.get(id),
       querySelectorAll() { return []; },
       querySelector(selector) {
+        if (dark && selector.includes("ytd-app[dark]")) return {};
         if (selector.includes(".bpx-player-ctrl-time-current")) return { textContent: "00:18" };
         if (selector.includes("#bilibili-player") || selector === ".bpx-player-video-area") return container;
         if (selector.includes("#movie_player")) return container;
@@ -153,7 +159,9 @@ test("a saved player note stays saved if the page cannot display its confirmatio
   }, { failToast: true });
   await ui.click();
   assert.equal(notes.length, 1);
-  assert.equal(ui.button.querySelector("span").textContent, "SAVED");
+  assert.equal(ui.button.querySelector("span").textContent, "Saved");
+  assert.match(ui.button.style.cssText, /rgba\(24,\s*22,\s*19,\s*0\.78\)/);
+  assert.match(ui.button.style.cssText, /backdrop-filter:\s*blur\(8px\)/);
 });
 
 test("player saves only the on-screen caption at its actual playback timestamp", async () => {
@@ -173,10 +181,11 @@ test("player saves only the on-screen caption at its actual playback timestamp",
 });
 
 test("a rejected player save displays the actionable reason from the worker", async () => {
-  const reason = "Supadata API key not configured. Open Video Digest Settings.";
+  const reason = "Supadata API key not configured. Open Vistill Settings.";
   const ui = player(async () => ({ success: false, error: "NO_SUPADATA_KEY", message: reason }));
   await ui.click();
   assert.equal((await ui.command("read")).error, reason);
+  assert.equal(ui.button.querySelector("span").textContent, "Try again");
 });
 
 test("an invalidated player button tells the user how to reconnect the tab", async () => {
@@ -195,8 +204,10 @@ test("the player opens its editor while capture is pending, keeping one draft ac
   const saving = ui.click();
   const frame = ui.elements.get("ytd-note-card");
   assert.ok(frame.isConnected);
+  assert.equal(frame.title, "Edit Vistill note");
   assert.equal(frame.src, "chrome-extension://test-extension/note-card.html");
   assert.equal(frame.contentWindow.origin, "chrome-extension://test-extension");
+  assert.equal(frame.contentWindow.message.pageDark, false);
   const reading = ui.command("read");
   await ui.click();
   assert.equal(messages.length, 1);
@@ -336,4 +347,219 @@ test("pausing for an excerpt respects the current part and never toggles a pause
     assert.deepEqual(wasmPlayer.playbackEvents, events);
     assert.ok((await wasmPlayer.command("read")).success);
   }
+});
+
+test("dark players pass pageDark to note-card and style the card frame and toast in Espresso Dark", async () => {
+  const ui = player(async (message) => ({
+    success: true,
+    note: { ...message, text: "Dark theme excerpt.", timestamp: "0:15", videoTitle: "Dark mode clip", timestampedUrl: "https://www.youtube.com/watch?v=abcdefghijk&t=15s" },
+  }), { dark: true, includeUi: true });
+  await ui.click();
+  const frame = ui.elements.get("ytd-note-card");
+  assert.equal(frame.contentWindow.message.type, "ytd-open-note");
+  assert.equal(frame.contentWindow.message.pageDark, true);
+  assert.match(frame.style.cssText, /border-radius:\s*16px/);
+  assert.match(frame.style.cssText, /background:\s*#221f1b/i);
+
+  await ui.message({
+    action: "showNoteSavedFeedback",
+    note: { timestamp: "0:15", videoTitle: "Dark mode clip", text: "Dark theme excerpt.", timestampedUrl: "https://www.youtube.com/watch?v=abcdefghijk&t=15s" },
+  });
+  const toast = ui.elements.get("ytd-note-toast");
+  assert.ok(toast);
+  assert.match(toast.style.cssText, /background:\s*#302b25/i);
+  assert.match(toast.style.cssText, /color:\s*#f1ece4/i);
+  assert.doesNotMatch(toast.innerHTML, /\u2014/);
+});
+
+test("note-card resolves Espresso Dark from pageDark under auto theme and honors explicit light override", async () => {
+  const noteCardSource = fs.readFileSync(path.join(__dirname, "../note-card.js"), "utf8");
+  const topicInputSource = fs.readFileSync(path.join(__dirname, "../note-topic-input.js"), "utf8");
+  const vistillUi = require("../i18n.js");
+
+  for (const [storedTheme, pageDark, expectedTheme] of [
+    ["auto", true, "dark"],
+    ["auto", false, "light"],
+    ["light", true, "light"],
+    ["dark", false, "dark"],
+  ]) {
+    const attrs = new Map();
+    const elements = new Map();
+    function getEl(id) {
+      if (!elements.has(id)) {
+        elements.set(id, {
+          hidden: id === "confirm" || id === "source-platform",
+          value: "",
+          checked: false,
+          textContent: "",
+          placeholder: "",
+          focus() {},
+          addEventListener(type, fn) { this[type] = fn; },
+        });
+      }
+      return elements.get(id);
+    }
+    const parent = {};
+    const context = vm.createContext({
+      parent,
+      VISTILL_UI: vistillUi,
+      window: getEl("window"),
+      document: {
+        title: "",
+        documentElement: {
+          lang: "en",
+          setAttribute(name, value) { attrs.set(name, value); },
+          removeAttribute(name) { attrs.delete(name); },
+        },
+        getElementById: getEl,
+        querySelectorAll: () => [],
+        addEventListener() {},
+      },
+      sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      chrome: {
+        storage: {
+          local: {
+            async get(key) {
+              if (key === "ytd_theme") return { ytd_theme: storedTheme };
+              if (key === "ytd_options_language") return { ytd_options_language: "en" };
+              return {};
+            },
+          },
+          onChanged: { addListener() {} },
+        },
+        runtime: {
+          id: "test-extension",
+          onMessage: { addListener() {} },
+          async sendMessage(message) {
+            if (message.cmd === "read") {
+              return {
+                success: true,
+                note: {
+                  id: "note_1",
+                  videoId: "bili:BV1GJ411x7h7:p1",
+                  videoTitle: "Bilibili clip",
+                  timestamp: "0:15",
+                  text: "Sample quote",
+                  topic: "Tennis",
+                  topicSource: "auto",
+                  annotation: "",
+                },
+              };
+            }
+            return { success: true };
+          },
+        },
+      },
+    });
+    vm.runInContext(topicInputSource, context);
+    vm.runInContext(noteCardSource, context);
+    context.window.message({
+      source: parent,
+      origin: "https://www.bilibili.com",
+      data: {
+        type: "ytd-open-note",
+        session: webcrypto.randomUUID(),
+        draftId: webcrypto.randomUUID(),
+        pageDark,
+      },
+    });
+    await new Promise(setImmediate);
+    assert.equal(attrs.get("data-theme"), expectedTheme);
+    assert.equal(getEl("source-platform").hidden, false);
+    assert.equal(getEl("source-platform").textContent, "B站");
+    assert.equal(getEl("topicOrigin").textContent, "Auto-assigned");
+    assert.equal(context.document.title, "Edit Vistill note");
+  }
+});
+
+test("note-card supports zh-CN copy, YT platform badge, and Cancel closing an unmodified card", async () => {
+  const noteCardSource = fs.readFileSync(path.join(__dirname, "../note-card.js"), "utf8");
+  const topicInputSource = fs.readFileSync(path.join(__dirname, "../note-topic-input.js"), "utf8");
+  const vistillUi = require("../i18n.js");
+  const elements = new Map();
+  const commands = [];
+  function getEl(id) {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        hidden: id === "confirm" || id === "source-platform",
+        value: "",
+        checked: false,
+        textContent: "",
+        placeholder: "",
+        focus() {},
+        addEventListener(type, fn) { this[type] = fn; },
+      });
+    }
+    return elements.get(id);
+  }
+  const parent = {};
+  const context = vm.createContext({
+    parent,
+    VISTILL_UI: vistillUi,
+    window: getEl("window"),
+    document: {
+      title: "",
+      documentElement: { lang: "en", setAttribute() {}, removeAttribute() {} },
+      getElementById: getEl,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    chrome: {
+      storage: {
+        local: {
+          async get(key) {
+            if (key === "ytd_theme") return { ytd_theme: "auto" };
+            if (key === "ytd_options_language") return { ytd_options_language: "zh-CN" };
+            return {};
+          },
+        },
+        onChanged: { addListener() {} },
+      },
+      runtime: {
+        id: "test-extension",
+        onMessage: { addListener() {} },
+        async sendMessage(message) {
+          commands.push(message);
+          if (message.cmd === "read") {
+            return {
+              success: true,
+              note: {
+                id: "note_yt",
+                videoId,
+                videoTitle: "YouTube talk",
+                timestamp: "1:05",
+                text: "Key idea",
+                topic: "AI",
+                topicSource: "auto",
+                annotation: "",
+              },
+            };
+          }
+          return { success: true };
+        },
+      },
+    },
+  });
+  vm.runInContext(topicInputSource, context);
+  vm.runInContext(noteCardSource, context);
+  context.window.message({
+    source: parent,
+    origin: "https://www.youtube.com",
+    data: {
+      type: "ytd-open-note",
+      session: webcrypto.randomUUID(),
+      draftId: webcrypto.randomUUID(),
+      pageDark: false,
+    },
+  });
+  await new Promise(setImmediate);
+  assert.equal(context.document.documentElement.lang, "zh-CN");
+  assert.equal(context.document.title, "编辑 Vistill 笔记");
+  assert.equal(getEl("source-platform").hidden, false);
+  assert.equal(getEl("source-platform").textContent, "YT");
+  assert.equal(getEl("topicOrigin").textContent, "自动归类");
+  getEl("cancel").click();
+  await new Promise(setImmediate);
+  assert.equal(commands.at(-1).cmd, "close");
 });

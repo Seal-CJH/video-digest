@@ -2,11 +2,11 @@
 
 Effective December 1, 2026
 
-Video Digest is a GitHub-only, bring-your-own-key Chrome extension. It has no Video Digest account, developer-operated backend, analytics, advertising, or telemetry.
+Vistill is a GitHub-only, bring-your-own-key Chrome extension. It has no Vistill account, developer-operated backend, analytics, advertising, or telemetry.
 
 ## Data the extension handles
 
-Depending on the feature you use, Video Digest handles:
+Depending on the feature you use, Vistill handles:
 
 - the canonical URL and ID of the active YouTube or Bilibili video, including the part number for Bilibili;
 - transcript text and timestamps;
@@ -22,7 +22,7 @@ Depending on the feature you use, Video Digest handles:
 
 ### Supadata
 
-Video Digest sends the canonical YouTube video URL to `https://api.supadata.ai` with your Supadata API key. Supadata returns the YouTube transcript and timestamps.
+Vistill sends the canonical YouTube video URL to `https://api.supadata.ai` with your Supadata API key. Supadata returns the YouTube transcript and timestamps.
 
 ### Bilibili
 
@@ -40,13 +40,13 @@ The published version sends AI feature content to DeepSeek V4 Flash at `https://
 
 The endpoint and `deepseek-v4-flash` model are fixed in the published Settings page. You provide one DeepSeek API key. To use another provider or model, you must adapt your own local source copy and its permissions. The Settings page provides a coding-agent prompt for that purpose and warns you never to include an API key in the prompt or chat.
 
-Requests to Supadata and DeepSeek go directly from the extension to those providers with the keys you supply. Video Digest's developer does not proxy or receive these requests.
+Requests to Supadata and DeepSeek go directly from the extension to those providers with the keys you supply. Vistill's developer does not proxy or receive these requests.
 
 Those services process data under their own terms, privacy policies, retention practices, and account settings. Do not send confidential, personal, or regulated content unless their terms and your obligations permit it.
 
 ## Local storage and retention
 
-Video Digest uses Chrome's local extension storage, not a Video Digest cloud service.
+Vistill uses Chrome's local extension storage, not a Vistill cloud service.
 
 - The installed Settings page stores API keys in this Chrome profile's local extension storage after Chrome restricts access to trusted extension contexts. The web preview accepts only a language preference and clears settings left by older previews on the same origin.
 - The extension sends each key in a request header to its provider's fixed HTTPS endpoint. These requests omit cookies and referrers and reject redirects. Provider error messages shown by the extension use local wording.
@@ -61,7 +61,7 @@ Chrome extension storage is not a password vault. Anyone with sufficient access 
 
 To remove data:
 
-- delete individual saved notes in Video Digest;
+- delete individual saved notes in Vistill;
 - use the Options page to clear cached digests, delete all notes, or reset all extension data;
 - remove the extension or clear its stored data from Chrome to delete all local settings, keys, notes, and cache entries; and
 - revoke keys in the Supadata or DeepSeek dashboard to stop their future use.
@@ -70,10 +70,10 @@ Clearing local data does not delete information already processed or retained by
 
 ## Permissions
 
-Video Digest uses Chrome permissions for these purposes:
+Vistill uses Chrome permissions for these purposes:
 
 - `sidePanel`: display the interface beside YouTube and Bilibili.
-- `storage`: store settings, keys, notes, and cached results locally.
+- `storage`: store settings, keys, preferences, notes, and cached results locally.
 - `unlimitedStorage`: let your saved course screenshots exceed Chrome's default local extension storage quota.
 - `tabs`: identify the video tab and open timestamped links.
 - `scripting`: coordinate the extension's player controls.
@@ -82,11 +82,11 @@ Video Digest uses Chrome permissions for these purposes:
 - Supadata host access: retrieve YouTube transcripts.
 - DeepSeek host access: provide AI overviews, explanations, translation, note polishing, and topic classification through DeepSeek V4 Flash.
 
-Video Digest does not use these permissions to monitor general browsing activity.
+Vistill does not use these permissions to monitor general browsing activity.
 
 ## No sale or advertising use
 
-Video Digest does not sell personal information, build advertising profiles, or share data with data brokers. It does not include analytics SDKs.
+Vistill does not sell personal information, build advertising profiles, or share data with data brokers. It does not include analytics SDKs.
 
 ## Changes
 

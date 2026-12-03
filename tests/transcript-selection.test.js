@@ -245,16 +245,22 @@ test("a late explanation cannot replace a newer selection or reappear after a vi
     },
     document: {
       addEventListener() {},
-      getElementById: (id) => id === "videoInfo" ? { style: {} } : null,
-      createElement() {
+      getElementById: (id) => (id === "videoInfo" || id === "headerMetaRow") ? { style: {} } : null,
+      createElement(tag) {
         const modal = {
+          tagName: tag,
           content: { innerHTML: "Loading" },
           isConnected: false,
-          addEventListener() {},
+          open: false,
+          listeners: {},
+          setAttribute() {},
+          addEventListener(type, fn) { this.listeners[type] = fn; },
+          showModal() { this.open = true; this.showModalCalled = true; },
+          close() { this.open = false; this.closeCalled = true; },
           remove() { this.isConnected = false; },
           querySelector(selector) {
             if (selector === ".explain-modal-content") return this.content;
-            return { addEventListener: (_, callback) => { this.close = callback; } };
+            return { addEventListener: (_, callback) => { this.dismissClick = callback; } };
           },
         };
         return modal;
@@ -265,7 +271,10 @@ test("a late explanation cannot replace a newer selection or reappear after a vi
   app.escapeHtml = String;
   app.showState = () => {};
   const first = app.showExplanation("First passage");
-  modals[0].close();
+  assert.equal(modals[0].tagName, "dialog");
+  assert.equal(modals[0].showModalCalled, true);
+  modals[0].dismissClick();
+  assert.equal(modals[0].closeCalled, true);
   const second = app.showExplanation("Second passage");
   requests[0].resolve({ success: true, explanation: "Stale explanation" });
   await first;

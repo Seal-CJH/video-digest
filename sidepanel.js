@@ -1,8 +1,8 @@
 /**
  * SIDE PANEL LOGIC
  *
- * Handles the UI for Video Digest: video detection, transcript analysis,
- * rendering results, and export features.
+ * Handles the UI for Vistill: video detection, transcript analysis,
+ * bilingual reading, note-taking, and export features.
  */
 
 const DEBUG = false;
@@ -14,7 +14,54 @@ const debugLog = (...args) => {
 // STATE
 // ============================================================
 
+let currentUiLanguage = "en";
 let currentVideoId = null;
+
+function uiT(key, params, fallback) {
+  const api = globalThis.VISTILL_UI;
+  if (api && typeof api.t === "function") {
+    return api.t(currentUiLanguage, key, params || {});
+  }
+  return fallback;
+}
+
+function applyPanelLanguage(language) {
+  const api = globalThis.VISTILL_UI;
+  currentUiLanguage = api?.normalizeLanguage ? api.normalizeLanguage(language) : "en";
+  if (typeof document === "undefined") return;
+  if (document.documentElement) document.documentElement.lang = currentUiLanguage;
+  if (typeof document.title === "string") {
+    document.title = uiT("panelTitle", {}, "Vistill");
+  }
+  api?.applyI18n?.(document, currentUiLanguage);
+  const settingsBtn = document.getElementById("settingsBtn");
+  if (settingsBtn && typeof settingsBtn.setAttribute === "function") {
+    const label = uiT("openVistillSettings", {}, "Open Vistill settings");
+    settingsBtn.setAttribute("aria-label", label);
+    settingsBtn.setAttribute("title", label);
+  }
+  if (typeof renderNotes === "function" && savedNotes?.length) renderNotes();
+  if (typeof renderAnalysisResults === "function" && currentAnalysis) {
+    renderAnalysisResults(currentAnalysis);
+  }
+}
+
+async function initThemeAndLanguage() {
+  const api = globalThis.VISTILL_UI;
+  if (!api || typeof document === "undefined") return;
+  const storage = chrome?.storage?.local;
+  try {
+    await api.loadAndApplyTheme(storage, document);
+    const language = await api.readLanguagePreference(storage);
+    applyPanelLanguage(language);
+  } catch {
+    api.applyTheme(document, "auto");
+  }
+  api.watchPreferences(chrome, {
+    onThemeChange: (theme) => api.applyTheme(document, theme),
+    onLanguageChange: (language) => applyPanelLanguage(language),
+  });
+}
 let currentVideoUrl = null;
 let currentAnalysis = null;
 let currentTranscript = null;
@@ -255,6 +302,7 @@ function groupTranscriptEntries(entries, limits = TRANSCRIPT_SEGMENT_LIMITS) {
 // ============================================================
 
 document.addEventListener("DOMContentLoaded", async () => {
+  void initThemeAndLanguage();
   const tabParam = new URL(window.location.href).searchParams.get("tabId");
   if (!tabParam || !/^\d+$/.test(tabParam)) return;
   youtubeTabId = Number(tabParam);
@@ -327,6 +375,14 @@ function setupEventListeners() {
     }
   });
 
+  document.getElementById("errorNotesBtn")?.addEventListener("click", () => {
+    switchTab("notes");
+  });
+
+  document.getElementById("notesUndoBtn")?.addEventListener("click", () => {
+    undoNoteDeletion();
+  });
+
   document.getElementById("settingsBtn")?.addEventListener("click", () => {
     chrome.runtime.sendMessage({ action: "openOptions" });
   });
@@ -348,6 +404,7 @@ function setupEventListeners() {
   // pagehide also covers closing the side panel without a tab change.
   window.addEventListener("pagehide", () => {
     void saveCurrentTranscriptViewState();
+    void commitPendingNoteDeletion();
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
@@ -361,7 +418,7 @@ function setupEventListeners() {
     }
   });
 
-  // Follow playback button — re-enables auto-scroll after user scrolled away
+  // Follow playback button: re-enables auto-scroll after user scrolled away
   document
     .getElementById("followPlaybackBtn")
     ?.addEventListener("click", () => {
@@ -369,10 +426,10 @@ function setupEventListeners() {
       document.getElementById("followPlaybackBtn").style.display = "none";
       // Jump straight back to the line currently being spoken. We scroll
       // directly (not via playbackTrackingTick) because the tick skips
-      // entries that are already highlighted — and the current line almost
+      // entries that are already highlighted, and the current line almost
       // always IS highlighted, which made this button appear to do nothing.
       if (!scrollToActiveEntry()) {
-        playbackTrackingTick(); // No highlight yet — let a tick establish one
+        playbackTrackingTick(); // No highlight yet: let a tick establish one
       }
     });
 
@@ -420,6 +477,12 @@ function setupEventListeners() {
     if (changes.ytd_notes) {
       notesReadGeneration++;
       savedNotes = changes.ytd_notes.newValue || [];
+      if (
+        pendingNoteDeletion &&
+        !savedNotes.some((note) => note.id === pendingNoteDeletion.noteId)
+      ) {
+        clearPendingNoteDeletionUi();
+      }
       const liveKeys = new Set(savedNotes.map(note => interfaceTranslationCacheKey(
         "notes", getNoteTranslationId(note), note.text || note.rawText || "",
       )));
@@ -493,6 +556,8 @@ async function startDigest(videoId, videoUrl) {
   currentVideoDescription = "";
   currentVideoDuration = 0;
   document.getElementById("videoInfo").style.display = "none";
+  const headerMetaRow = document.getElementById("headerMetaRow");
+  if (headerMetaRow?.style) headerMetaRow.style.display = "none";
   if (videoChanged) {
     // These controls capture an excerpt from the previous video. Remove them
     // before any storage read yields to clicks or auxiliary tab navigation.
@@ -553,6 +618,8 @@ async function startDigest(videoId, videoUrl) {
       document.getElementById("videoTitle").textContent = currentVideoTitle;
       document.getElementById("videoChannel").textContent = currentChannelName;
       document.getElementById("videoInfo").style.display = "block";
+      const metaRow = document.getElementById("headerMetaRow");
+      if (metaRow?.style) metaRow.style.display = "flex";
     }
 
     if (cached?.transcript) {
@@ -575,17 +642,23 @@ async function startDigest(videoId, videoUrl) {
       if (!isCurrent()) return;
       if (!result.success) {
         if (result.error === "NO_SUPADATA_KEY") {
-          showError("API key missing", "Add your Supadata API key in Video Digest Settings.");
+          showError(
+            uiT("errorApiKeyMissing", {}, "API key missing"),
+            uiT("errorSupadataMissing", {}, "Add your Supadata API key in Vistill Settings."),
+          );
         } else if (isBilibili) {
           const titles = {
-            BILIBILI_NO_SUBTITLES: "No subtitles for this part",
-            BILIBILI_LOGIN_REQUIRED: "Bilibili sign-in required",
-            BILIBILI_NETWORK: "Could not reach Bilibili",
+            BILIBILI_NO_SUBTITLES: uiT("errorBilibiliNoSubtitles", {}, "No subtitles for this part"),
+            BILIBILI_LOGIN_REQUIRED: uiT("errorBilibiliLoginRequired", {}, "Bilibili sign-in required"),
+            BILIBILI_NETWORK: uiT("errorBilibiliNetwork", {}, "Could not reach Bilibili"),
           };
-          showError(titles[result.error] || "Could not load Bilibili subtitles",
-            [result.message, "You can still use Notes to save a frame or your thoughts."].filter(Boolean).join(" "));
+          showError(
+            titles[result.error] || uiT("errorBilibiliFallbackTitle", {}, "Could not load Bilibili subtitles"),
+            [result.message, uiT("errorBilibiliNotesHint", {}, "You can still use Notes to save a frame or your thoughts.")].filter(Boolean).join(" "),
+            { showOpenNotes: true },
+          );
         } else {
-          showError("No transcript found", result.message || result.error);
+          showError(uiT("errorNoTranscript", {}, "No transcript found"), result.message || result.error);
         }
         return;
       }
@@ -814,6 +887,7 @@ function renderAnalysisResults(analysis) {
   (analysis.chapters || []).forEach((chapter, index) => {
     const li = document.createElement("li");
     li.className = "chapter-item";
+    li.tabIndex = 0;
     li.dataset.seconds = chapter.timestampSeconds;
     li.innerHTML = `
       <span class="chapter-timestamp">${escapeHtml(chapter.timestamp)}</span>
@@ -822,13 +896,20 @@ function renderAnalysisResults(analysis) {
         <span class="chapter-summary">${renderLocalizedContent(chapter.summary || "", "overview", `chapter-${index}-summary`)}</span>
       </div>
     `;
-    li.addEventListener("click", () => {
+    const jumpToChapter = () => {
       debugLog(
-        "[Video Digest Panel] Chapter clicked:",
+        "[Vistill Panel] Chapter clicked:",
         chapter.timestamp,
         chapter.timestampSeconds,
       );
       seekTo(chapter.timestampSeconds);
+    };
+    li.addEventListener("click", jumpToChapter);
+    li.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        jumpToChapter();
+      }
     });
     chapterList.appendChild(li);
   });
@@ -842,24 +923,37 @@ function renderAnalysisResults(analysis) {
   sortedQuotes.forEach((quote, index) => {
     const div = document.createElement("div");
     div.className = "quote-item";
+    div.tabIndex = 0;
     div.dataset.seconds = quote.timestampSeconds;
+    const noteLabel = escapeHtml(uiT("noteShort", {}, "Note"));
+    const copyLabel = escapeHtml(uiT("copy", {}, "Copy"));
+    const noteTitle = escapeHtml(uiT("quoteSaveTitle", {}, "Save this quote as a note"));
+    const copyTitle = escapeHtml(uiT("quoteCopyTitle", {}, "Copy this quote"));
     div.innerHTML = `
       <div class="quote-text">${renderLocalizedContent(quote.quote, "overview", `quote-${index}`)}</div>
       <div class="quote-meta">
         <span class="quote-timestamp">${escapeHtml(quote.timestamp)}</span>
         <div class="quote-actions">
-          <button class="quote-save-note-btn" title="Save this quote as a note">Note</button>
-          <button class="quote-copy-btn" title="Copy this quote">Copy</button>
+          <button class="quote-save-note-btn" type="button" title="${noteTitle}">${noteLabel}</button>
+          <button class="quote-copy-btn" type="button" title="${copyTitle}">${copyLabel}</button>
         </div>
       </div>
     `;
-    div.addEventListener("click", () => {
+    const jumpToQuote = () => {
       debugLog(
-        "[Video Digest Panel] Quote clicked:",
+        "[Vistill Panel] Quote clicked:",
         quote.timestamp,
         quote.timestampSeconds,
       );
       seekTo(quote.timestampSeconds);
+    };
+    div.addEventListener("click", jumpToQuote);
+    div.addEventListener("keydown", (event) => {
+      if (event.target?.closest?.("button")) return;
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        jumpToQuote();
+      }
     });
 
     const quoteCopyBtn = div.querySelector(".quote-copy-btn");
@@ -869,9 +963,9 @@ function renderAnalysisResults(analysis) {
         await navigator.clipboard.writeText(
           getLocalizedPlainText(quote.quote, "overview", `quote-${index}`),
         );
-        quoteCopyBtn.textContent = "Copied";
+        quoteCopyBtn.textContent = uiT("copied", {}, "Copied");
         setTimeout(() => {
-          quoteCopyBtn.textContent = "Copy";
+          quoteCopyBtn.textContent = uiT("copy", {}, "Copy");
         }, 1500);
       } catch (err) {
         console.error("Copy failed:", err);
@@ -1266,23 +1360,24 @@ function copyTranscript() {
 function exportTranscript() {
   const transcriptContent = getDisplayedTranscriptText();
   const videoUrl = YTD_SETTINGS.canonicalVideoUrl(currentVideoId);
+  const divider = "-".repeat(60);
 
   let exportText = "";
   exportText += `TRANSCRIPT\n`;
   exportText += `${"=".repeat(60)}\n\n`;
   exportText += `Title: ${currentVideoTitle || "Unknown"}\n`;
-  exportText += `Channel: ${currentChannelName || "Unknown"}\n`;
+  exportText += `${uiT("creatorLabel", {}, "Creator")}: ${currentChannelName || "Unknown"}\n`;
   exportText += `URL: ${videoUrl}\n`;
-  exportText += `\n${"—".repeat(60)}\n\n`;
+  exportText += `\n${divider}\n\n`;
 
   if (currentVideoDescription) {
     exportText += `DESCRIPTION:\n${currentVideoDescription}\n`;
-    exportText += `\n${"—".repeat(60)}\n\n`;
+    exportText += `\n${divider}\n\n`;
   }
 
   exportText += `TRANSCRIPT:\n\n${transcriptContent}\n`;
-  exportText += `\n${"—".repeat(60)}\n`;
-  exportText += `Exported by Video Digest\n`;
+  exportText += `\n${divider}\n`;
+  exportText += `${uiT("exportedBy", {}, "Exported by Vistill")}\n`;
 
   const filename = `${sanitizeFilename(currentVideoTitle)}-transcript.txt`;
   downloadTextFile(exportText, filename);
@@ -1307,6 +1402,15 @@ function showState(state) {
   document.getElementById("tabsNav").style.display = currentVideoId ? "flex" : "none";
   document.getElementById("transcriptModeControl").style.display =
     visibleState === "results" ? "inline-flex" : "none";
+  const metaRow = document.getElementById("headerMetaRow");
+  if (metaRow?.style) {
+    metaRow.style.display =
+      visibleState === "results" || currentVideoTitle || currentChannelName ? "flex" : "none";
+  }
+  const errorNotesBtn = document.getElementById("errorNotesBtn");
+  if (errorNotesBtn && visibleState !== "error") {
+    errorNotesBtn.hidden = true;
+  }
 
   if (!transcriptTabIsActive()) {
     stopPlaybackTracking();
@@ -1318,12 +1422,17 @@ function updateLoading(title, subtitle) {
   document.getElementById("loadingSubtext").textContent = subtitle;
 }
 
-function showError(title, message) {
+function showError(title, message, { showOpenNotes = false } = {}) {
   errorAction = null;
   showState("error");
   document.getElementById("errorTitle").textContent = title;
   document.getElementById("errorMessage").textContent = message;
-  document.getElementById("errorBtn").textContent = "Try Again";
+  document.getElementById("errorBtn").textContent = uiT("tryAgain", {}, "Try Again");
+  const errorNotesBtn = document.getElementById("errorNotesBtn");
+  if (errorNotesBtn) {
+    errorNotesBtn.hidden = !showOpenNotes;
+    errorNotesBtn.textContent = uiT("openNotes", {}, "Open Notes");
+  }
 }
 
 function showConfigError(configStatus) {
@@ -1332,10 +1441,15 @@ function showConfigError(configStatus) {
   if (!configStatus.hasAiKey) missingKeys.push("AI provider");
 
   showState("error");
-  document.getElementById("errorTitle").textContent = "API Keys Missing";
-  document.getElementById("errorMessage").textContent =
-    `Add your ${missingKeys.join(" and ")} API key${missingKeys.length === 1 ? "" : "s"} in Video Digest Settings.`;
-  document.getElementById("errorBtn").textContent = "Open Settings";
+  document.getElementById("errorTitle").textContent = uiT("errorApiKeysMissing", {}, "API Keys Missing");
+  document.getElementById("errorMessage").textContent = uiT(
+    "errorKeysMissingBody",
+    { keys: missingKeys.join(" and "), plural: missingKeys.length !== 1 },
+    `Add your ${missingKeys.join(" and ")} API key${missingKeys.length === 1 ? "" : "s"} in Vistill Settings.`,
+  );
+  document.getElementById("errorBtn").textContent = uiT("openSettings", {}, "Open Settings");
+  const errorNotesBtn = document.getElementById("errorNotesBtn");
+  if (errorNotesBtn) errorNotesBtn.hidden = true;
   errorAction = () => chrome.runtime.sendMessage({ action: "openOptions" });
 }
 
@@ -1356,7 +1470,9 @@ function switchTab(tabName) {
   if (tabName !== "transcript") closeExplanation();
   activePanelTab = tabName;
   document.querySelectorAll(".tab").forEach((tab) => {
-    tab.classList.toggle("active", tab.dataset.tab === tabName);
+    const isActive = tab.dataset.tab === tabName;
+    tab.classList.toggle("active", isActive);
+    tab.setAttribute?.("aria-selected", String(isActive));
   });
 
   document.querySelectorAll(".tab-panel").forEach((panel) => {
@@ -1389,20 +1505,34 @@ async function triggerAnalysis() {
   const quotesList = document.getElementById("quotesList");
   if (panelConfig && !panelConfig.hasAiKey) {
     const item = document.createElement("li");
-    item.className = "chapter-item";
-    item.textContent = "Add your DeepSeek API key in Settings to generate chapters and key quotes.";
+    item.className = "status-card";
+    item.textContent = uiT(
+      "overviewNeedKey",
+      {},
+      "Add your DeepSeek API key in Vistill Settings to generate chapters and key quotes.",
+    );
+    const openSettings = document.createElement("button");
+    openSettings.type = "button";
+    openSettings.className = "enhance-btn";
+    openSettings.textContent = uiT("openSettings", {}, "Open Settings");
+    openSettings.addEventListener("click", () => {
+      chrome.runtime.sendMessage({ action: "openOptions" });
+    });
+    item.appendChild(openSettings);
     chapterList.replaceChildren(item);
     quotesList.replaceChildren();
     return;
   }
   pendingOverview = generation;
 
-  if (chapterList)
+  if (chapterList) {
     chapterList.innerHTML =
-      '<li class="chapter-item" style="color: var(--text-muted); border: none;">Loading chapters...</li>';
-  if (quotesList)
+      `<li class="status-card status-card-muted">${escapeHtml(uiT("loadingChapters", {}, "Loading chapters..."))}</li>`;
+  }
+  if (quotesList) {
     quotesList.innerHTML =
-      '<div class="quote-item" style="color: var(--text-muted); border-left-color: var(--border);">Loading quotes...</div>';
+      `<div class="status-card status-card-muted">${escapeHtml(uiT("loadingQuotes", {}, "Loading quotes..."))}</div>`;
+  }
 
   try {
     const analysisResult = await chrome.runtime.sendMessage({
@@ -1429,11 +1559,12 @@ async function triggerAnalysis() {
     if (generation !== digestGeneration) return;
     quotesList.replaceChildren();
     const item = document.createElement("li");
-    item.className = "chapter-item";
+    item.className = "status-card";
     item.textContent = error.message;
     const retry = document.createElement("button");
+    retry.type = "button";
     retry.className = "enhance-btn";
-    retry.textContent = "Retry overview";
+    retry.textContent = uiT("retryOverview", {}, "Retry overview");
     retry.addEventListener("click", () => void triggerAnalysis());
     item.appendChild(retry);
     chapterList.replaceChildren(item);
@@ -1813,47 +1944,72 @@ function setupExplainFeature() {
 }
 
 let activeExplanationModal = null;
+let activeExplanationTrigger = null;
 
 function closeExplanation(modal = activeExplanationModal) {
-  modal?.remove();
-  if (activeExplanationModal === modal) activeExplanationModal = null;
+  if (!modal) return;
+  const trigger = activeExplanationModal === modal ? activeExplanationTrigger : null;
+  if (activeExplanationModal === modal) {
+    activeExplanationModal = null;
+    activeExplanationTrigger = null;
+  }
+  if (modal.open && typeof modal.close === "function") {
+    modal.close();
+  }
+  modal.remove?.();
+  if (trigger?.isConnected && typeof trigger.focus === "function") {
+    trigger.focus({ preventScroll: true });
+  }
 }
 
 /**
- * Shows the explanation modal and fetches it from the configured AI provider.
+ * Shows the explanation modal as a native <dialog> and fetches it from the configured AI provider.
  */
 async function showExplanation(selectedText) {
   closeExplanation();
-  const modal = document.createElement("div");
+  activeExplanationTrigger = document.activeElement || null;
+  const modal = document.createElement("dialog");
   modal.id = "explainModal";
-  modal.className = "explain-modal-overlay";
+  modal.className = "explain-dialog";
+  modal.setAttribute?.("aria-labelledby", "explainModalTitle");
+  const titleText = escapeHtml(uiT("explain", {}, "Explain"));
+  const closeText = escapeHtml(uiT("close", {}, "Close"));
+  const closeAria = escapeHtml(uiT("closeExplanation", {}, "Close explanation"));
+  const analyzingText = escapeHtml(uiT("analyzing", {}, "Analyzing..."));
   modal.innerHTML = `
-    <div class="explain-modal">
-      <div class="explain-modal-header">
-        <div class="explain-modal-title">Explain</div>
-        <button class="explain-modal-close" id="closeExplain" aria-label="Close explanation">Close</button>
-      </div>
-      <div class="explain-selected-text">"${escapeHtml(selectedText.substring(0, 200))}${selectedText.length > 200 ? "..." : ""}"</div>
-      <div class="explain-modal-content" id="explanationContent">
-        <div class="explain-loading">
-          <div class="loading-bar"></div>
-          <span>Analyzing...</span>
-        </div>
+    <div class="explain-modal-header">
+      <div class="explain-modal-title" id="explainModalTitle">${titleText}</div>
+      <button class="explain-modal-close" id="closeExplain" type="button" aria-label="${closeAria}">${closeText}</button>
+    </div>
+    <div class="explain-selected-text">"${escapeHtml(selectedText.substring(0, 200))}${selectedText.length > 200 ? "..." : ""}"</div>
+    <div class="explain-modal-content" id="explanationContent">
+      <div class="explain-loading">
+        <div class="loading-bar"></div>
+        <span>${analyzingText}</span>
       </div>
     </div>
   `;
 
   document.body.appendChild(modal);
   activeExplanationModal = modal;
+  modal.showModal?.();
   const contentDiv = modal.querySelector(".explain-modal-content");
 
-  modal.querySelector(".explain-modal-close").addEventListener("click", () => closeExplanation(modal));
+  modal.querySelector(".explain-modal-close")?.addEventListener("click", () => closeExplanation(modal));
+  modal.addEventListener("cancel", (event) => {
+    event.preventDefault?.();
+    closeExplanation(modal);
+  });
   modal.addEventListener("click", (e) => {
     if (e.target === modal) closeExplanation(modal);
   });
 
   if (panelConfig && !panelConfig.hasAiKey) {
-    contentDiv.textContent = "Add your DeepSeek API key in Settings to explain this passage.";
+    contentDiv.textContent = uiT(
+      "explainMissingKey",
+      {},
+      "Add your DeepSeek API key in Vistill Settings to explain this passage.",
+    );
     return;
   }
 
@@ -1873,11 +2029,11 @@ async function showExplanation(selectedText) {
     if (result.success) {
       contentDiv.innerHTML = `<div class="explain-text">${escapeHtml(result.explanation).replace(/\n\n/g, "</p><p>").replace(/\n/g, "<br>")}</div>`;
     } else {
-      contentDiv.innerHTML = `<div class="explain-error">Failed to get explanation: ${escapeHtml(result.error)}</div>`;
+      contentDiv.innerHTML = `<div class="explain-error">${escapeHtml(uiT("explainFailed", { error: result.error }, `Failed to get explanation: ${result.error}`))}</div>`;
     }
   } catch (error) {
     if (!modal.isConnected) return;
-    contentDiv.innerHTML = `<div class="explain-error">Error: ${escapeHtml(error.message)}</div>`;
+    contentDiv.innerHTML = `<div class="explain-error">${escapeHtml(uiT("explainError", { error: error.message }, `Error: ${error.message}`))}</div>`;
   }
 }
 
@@ -1935,13 +2091,78 @@ let selectedNoteTopic = null;
 let noteEditorSession = null;
 let noteTopicInput = null;
 let notesReadGeneration = 0;
+let pendingNoteDeletion = null;
+const UNDO_DELETE_MS = 5000;
+
+function activeSavedNotes() {
+  if (!pendingNoteDeletion) return savedNotes;
+  return savedNotes.filter((note) => note.id !== pendingNoteDeletion.noteId);
+}
+
+function updateNotesTabCount() {
+  const badge = document.getElementById("notesTabCount");
+  if (!badge) return;
+  const count = activeSavedNotes().length;
+  badge.textContent = String(count);
+  badge.hidden = count === 0;
+}
+
+function clearPendingNoteDeletionUi() {
+  if (pendingNoteDeletion?.timer) {
+    clearTimeout(pendingNoteDeletion.timer);
+  }
+  pendingNoteDeletion = null;
+  const toast = document.getElementById("notesUndoToast");
+  if (toast) toast.hidden = true;
+}
+
+async function commitPendingNoteDeletion() {
+  if (!pendingNoteDeletion) return;
+  const pending = pendingNoteDeletion;
+  clearPendingNoteDeletionUi();
+  try {
+    const result = await chrome.runtime.sendMessage({ action: "deleteNote", noteId: pending.noteId });
+    if (!result?.success) throw new Error(result?.error || uiT("couldNotDeleteNote", {}, "Could not delete note."));
+  } catch (error) {
+    const status = document.getElementById("notesStatus");
+    if (status) status.textContent = error.message;
+    renderNotes();
+  }
+}
+
+function scheduleNoteDeletion(noteId) {
+  if (!noteId) return;
+  if (pendingNoteDeletion && pendingNoteDeletion.noteId !== noteId) {
+    void commitPendingNoteDeletion();
+  }
+  clearPendingNoteDeletionUi();
+  pendingNoteDeletion = {
+    noteId,
+    timer: setTimeout(() => {
+      void commitPendingNoteDeletion();
+    }, UNDO_DELETE_MS),
+  };
+  const toast = document.getElementById("notesUndoToast");
+  const message = document.getElementById("notesUndoMessage");
+  const undoBtn = document.getElementById("notesUndoBtn");
+  if (message) message.textContent = uiT("noteDeleted", {}, "Note deleted");
+  if (undoBtn) undoBtn.textContent = uiT("undo", {}, "Undo");
+  if (toast) toast.hidden = false;
+  renderNotes();
+}
+
+function undoNoteDeletion() {
+  if (!pendingNoteDeletion) return;
+  clearPendingNoteDeletionUi();
+  renderNotes();
+}
 
 async function loadNotes() {
   const generation = ++notesReadGeneration;
   try {
     const result = await chrome.runtime.sendMessage({ action: "getNotes" });
     if (generation !== notesReadGeneration) return;
-    if (!result?.success) throw new Error(result?.error || "Could not read saved notes.");
+    if (!result?.success) throw new Error(result?.error || uiT("couldNotReadNotes", {}, "Could not read saved notes."));
     savedNotes = result.notes;
     renderNotes();
   } catch (error) {
@@ -1952,48 +2173,58 @@ async function loadNotes() {
 }
 
 function notesInView() {
-  if (!allNotesScope) return savedNotes.filter((note) => note.videoId === currentVideoId);
-  if (selectedNoteTopic === null) return savedNotes;
-  return savedNotes.filter((note) => YTD_NOTE_EXPORT.topicKey(note.topic) === selectedNoteTopic);
+  const notes = activeSavedNotes();
+  if (!allNotesScope) return notes.filter((note) => note.videoId === currentVideoId);
+  if (selectedNoteTopic === null) return notes;
+  return notes.filter((note) => YTD_NOTE_EXPORT.topicKey(note.topic) === selectedNoteTopic);
 }
 
 let exportingNotes = false;
 async function exportNotes() {
   const notes = notesInView();
-  if (!allNotesScope || !notes.length || exportingNotes) return;
-  const topic = selectedNoteTopic === null ? null : (notes[0].topic || "");
+  if (!notes.length || exportingNotes) return;
+  const topic = allNotesScope
+    ? (selectedNoteTopic === null ? null : (notes[0].topic || ""))
+    : null;
   const button = document.getElementById("exportNotesBtn");
   const status = document.getElementById("notesStatus");
   exportingNotes = true;
   button.disabled = true;
   try {
-    status.textContent = notes.some(note => note.hasScreenshot) ? "Preparing screenshots…" : "";
+    status.textContent = notes.some(note => note.hasScreenshot)
+      ? uiT("preparingScreenshots", {}, "Preparing screenshots...")
+      : "";
     await YTD_NOTE_EXPORT.download(notes, { topic, readScreenshot });
     status.textContent = "";
   } catch (error) {
     status.textContent = error.message;
   } finally {
     exportingNotes = false;
-    button.disabled = !allNotesScope || !notesInView().length;
+    button.disabled = !notesInView().length;
   }
 }
 
 async function readScreenshot(noteId) {
   const result = await chrome.runtime.sendMessage({ action: "getNoteScreenshot", noteId });
   if (!result?.success || !result.dataUrl?.startsWith("data:image/jpeg;base64,")) {
-    throw new Error(result?.error || "Could not read the saved screenshot.");
+    throw new Error(result?.error || uiT("couldNotReadScreenshot", {}, "Could not read the saved screenshot."));
   }
   return result.dataUrl;
 }
 
 function renderNotes() {
+  updateNotesTabCount();
   const notesList = document.getElementById("notesList");
   if (!notesList) return;
 
+  const liveNotes = activeSavedNotes();
   const topics = new Map();
-  for (const note of savedNotes) {
+  const topicCounts = new Map();
+  const unfiledLabel = uiT("unfiled", {}, "Unfiled");
+  for (const note of liveNotes) {
     const key = YTD_NOTE_EXPORT.topicKey(note.topic);
-    if (!topics.has(key)) topics.set(key, note.topic || "Unfiled");
+    if (!topics.has(key)) topics.set(key, note.topic || unfiledLabel);
+    topicCounts.set(key, (topicCounts.get(key) || 0) + 1);
   }
   const orderedTopics = [...topics].sort(([a], [b]) => {
     if (!a) return 1;
@@ -2003,34 +2234,41 @@ function renderNotes() {
 
   const suggestions = document.getElementById("noteTopicSuggestions");
   const topicSelect = document.getElementById("notesTopicFilter");
-  topicSelect.replaceChildren(new Option("All topics", "null"));
+  topicSelect.replaceChildren(new Option(uiT("allTopics", {}, "All topics"), "null"));
   suggestions.replaceChildren();
   // Keep an emptied selection until the user chooses another topic. Moving the
   // last note out of a topic should never silently switch export to all notes.
   if (selectedNoteTopic !== null && !topics.has(selectedNoteTopic)) {
-    orderedTopics.push([selectedNoteTopic, selectedNoteTopic || "Unfiled"]);
+    orderedTopics.push([selectedNoteTopic, selectedNoteTopic || unfiledLabel]);
   }
   for (const [key, name] of orderedTopics) {
-    topicSelect.add(new Option(name, JSON.stringify(key)));
+    const count = topicCounts.get(key) || 0;
+    const label = count ? `${name} (${count})` : name;
+    topicSelect.add(new Option(label, JSON.stringify(key)));
     if (key && topics.has(key)) suggestions.append(new Option(name, name));
   }
   topicSelect.value = JSON.stringify(selectedNoteTopic);
 
   const notes = notesInView();
-  document.getElementById("notesTools").hidden = !allNotesScope;
+  const tools = document.getElementById("notesTools");
+  if (tools) tools.hidden = !allNotesScope && !notes.length;
+  const topicWrap = document.getElementById("notesTopicWrap");
+  if (topicWrap) topicWrap.hidden = !allNotesScope;
   const exportButton = document.getElementById("exportNotesBtn");
-  exportButton.disabled = exportingNotes || !notes.length || !allNotesScope;
-  exportButton.textContent = notes.some(note => note.hasScreenshot) ? "Export .zip" : "Export .md";
+  exportButton.disabled = exportingNotes || !notes.length;
+  exportButton.textContent = notes.some(note => note.hasScreenshot)
+    ? uiT("exportZip", {}, "Export .zip")
+    : uiT("exportMd", {}, "Export .md");
   if (!exportingNotes) document.getElementById("notesStatus").textContent = "";
   const notesIntro = document.getElementById("notesIntro");
   const viewingUnfiled = allNotesScope && selectedNoteTopic === "";
   notesIntro.hidden = notes.length > 0 && !viewingUnfiled;
   if (!notes.length) {
     notesIntro.textContent = allNotesScope && selectedNoteTopic !== null
-      ? "No notes in this topic."
-      : "Press N in the player to add a note or save a video frame.";
+      ? uiT("notesIntroEmptyTopic", {}, "No notes in this topic.")
+      : uiT("notesIntroEmpty", {}, "Press N in the player to add a note or save a video frame.");
   } else if (viewingUnfiled) {
-    notesIntro.textContent = "To file an excerpt, open Edit note and choose a topic.";
+    notesIntro.textContent = uiT("notesIntroUnfiled", {}, "To file an excerpt, open Edit note and choose a topic.");
   }
 
   notesList.replaceChildren();
@@ -2054,22 +2292,36 @@ function renderNoteCard(note) {
   const card = document.createElement("article");
   const excerpt = note.text || note.rawText || "";
   const translationId = getNoteTranslationId(note);
+  const isBilibili = YTD_SETTINGS?.isBilibiliVideoId?.(note.videoId);
+  const platformBadge = allNotesScope
+    ? `<span class="platform-pill">${escapeHtml(isBilibili ? uiT("platformBilibili", {}, "B站") : uiT("platformYouTube", {}, "YT"))}</span>`
+    : "";
+  const showTopicChip = Boolean(note.topic) && !(allNotesScope && selectedNoteTopic === null);
+  const playTitle = escapeHtml(uiT("playFromTimestamp", {}, "Play from this timestamp"));
+  const editLabel = escapeHtml(uiT("editNote", {}, "Edit note"));
+  const copyLabel = escapeHtml(uiT("copyText", {}, "Copy"));
+  const linkLabel = escapeHtml(uiT("copyTimestamp", {}, "Link"));
+  const copyTitle = escapeHtml(uiT("copyTextTitle", {}, "Copy note text"));
+  const linkTitle = escapeHtml(uiT("copyLinkTitle", {}, "Copy timestamp link"));
+  const viewShotLabel = escapeHtml(uiT("viewScreenshot", {}, "View screenshot"));
+  const deleteTitle = escapeHtml(uiT("deleteNote", {}, "Delete note"));
   card.className = "note-item";
   card.dataset.translationId = translationId;
   card.innerHTML = `
     <div class="note-header">
-      <button class="note-timestamp" type="button" title="Play from this timestamp">${escapeHtml(note.timestamp)}</button>
+      <button class="note-timestamp" type="button" title="${playTitle}">${escapeHtml(note.timestamp)}</button>
+      ${platformBadge}
       <span class="note-video-title">${escapeHtml(note.videoTitle)}</span>
     </div>
-    ${!allNotesScope && note.topic ? `<p class="note-topic">${escapeHtml(note.topic)}</p>` : ""}
+    ${showTopicChip ? `<span class="note-topic">${escapeHtml(note.topic)}</span>` : ""}
     ${note.annotation ? `<p class="note-annotation">${escapeHtml(note.annotation)}</p>` : ""}
     ${excerpt ? `<blockquote class="note-text">${renderLocalizedContent(excerpt, "notes", translationId)}</blockquote>` : ""}
-    ${note.hasScreenshot ? `<details class="note-screenshot"><summary>View screenshot</summary><div class="screenshot-view"></div></details>` : ""}
+    ${note.hasScreenshot ? `<details class="note-screenshot"><summary>${viewShotLabel}</summary><div class="screenshot-view"></div></details>` : ""}
     <div class="note-actions">
-      <button class="note-action-btn note-edit" type="button">Edit note</button>
-      <button class="note-action-btn note-copy-text" type="button">Copy text</button>
-      <button class="note-action-btn note-copy-link" type="button">Copy timestamp</button>
-      <button class="note-delete" type="button" aria-label="Delete note" title="Delete note">
+      <button class="note-action-btn note-edit" type="button">${editLabel}</button>
+      <button class="note-action-btn note-copy-text" type="button" title="${copyTitle}">${copyLabel}</button>
+      <button class="note-action-btn note-copy-link" type="button" title="${linkTitle}">${linkLabel}</button>
+      <button class="note-delete" type="button" aria-label="Delete note" title="${deleteTitle}">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6M10 11v5m4-5v5"></path>
         </svg>
@@ -2079,13 +2331,8 @@ function renderNoteCard(note) {
   card.querySelector(".note-timestamp").addEventListener("click", () => playNote(note));
   if (note.hasScreenshot) setupScreenshotViewer(card.querySelector(".note-screenshot"), note);
   card.querySelector(".note-edit").addEventListener("click", (event) => openNoteEditor(note, event.currentTarget));
-  card.querySelector(".note-delete").addEventListener("click", async () => {
-    try {
-      const result = await chrome.runtime.sendMessage({ action: "deleteNote", noteId: note.id });
-      if (!result?.success) throw new Error(result?.error || "Could not delete note.");
-    } catch (error) {
-      document.getElementById("notesStatus").textContent = error.message;
-    }
+  card.querySelector(".note-delete").addEventListener("click", () => {
+    scheduleNoteDeletion(note.id);
   });
 
   for (const [selector, readText] of [
@@ -2101,7 +2348,7 @@ function renderNoteCard(note) {
     btn.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(readText());
-        btn.textContent = "Copied!";
+        btn.textContent = uiT("copied", {}, "Copied");
         setTimeout(() => { btn.textContent = label; }, 1500);
       } catch (error) {
         document.getElementById("notesStatus").textContent = error.message;
@@ -2117,7 +2364,7 @@ function setupScreenshotViewer(details, note) {
   details.addEventListener("toggle", async () => {
     if (!details.open || loading || view.childElementCount) return;
     loading = true;
-    view.textContent = "Loading screenshot…";
+    view.textContent = uiT("loadingScreenshot", {}, "Loading screenshot...");
     try {
       const url = await readScreenshot(note.id);
       const image = document.createElement("img");
@@ -2126,7 +2373,7 @@ function setupScreenshotViewer(details, note) {
       const zoom = document.createElement("button");
       zoom.type = "button";
       zoom.className = "screenshot-zoom";
-      zoom.setAttribute("aria-label", "Full-size screenshot");
+      zoom.setAttribute("aria-label", uiT("fullSizeScreenshot", {}, "Full-size screenshot"));
       zoom.setAttribute("aria-pressed", "false");
       zoom.addEventListener("click", () => {
         zoom.setAttribute("aria-pressed", String(zoom.classList.toggle("full-size")));
@@ -2147,8 +2394,12 @@ function openNoteEditor(note, trigger, capture = null) {
   if (dialog.open) return null;
   const session = { note, trigger, capture };
   noteEditorSession = session;
-  document.getElementById("noteEditorHeading").textContent = capture ? "Add note" : "Edit note";
-  document.getElementById("cancelNoteEdit").textContent = capture ? "Close" : "Cancel";
+  document.getElementById("noteEditorHeading").textContent = capture
+    ? uiT("editorHeadingAdd", {}, "Add note")
+    : uiT("editorHeadingEdit", {}, "Edit note");
+  document.getElementById("cancelNoteEdit").textContent = capture
+    ? uiT("close", {}, "Close")
+    : uiT("cancel", {}, "Cancel");
   document.getElementById("noteEditorQuote").textContent = note.text || note.rawText || "";
   document.getElementById("noteEditorSource").textContent = [note.videoTitle, note.timestamp].filter(Boolean).join(" · ");
   const topic = document.getElementById("noteTopic");
@@ -2157,9 +2408,11 @@ function openNoteEditor(note, trigger, capture = null) {
   noteTopicInput.reset(note);
   thoughts.value = note.annotation || "";
   topic.readOnly = thoughts.readOnly = false;
-  document.getElementById("noteEditorStatus").textContent = capture ? "Saving excerpt…" : "";
+  document.getElementById("noteEditorStatus").textContent = capture
+    ? uiT("savingExcerpt", {}, "Saving excerpt...")
+    : "";
   const saveButton = document.getElementById("saveNoteEdit");
-  saveButton.textContent = "Save changes";
+  saveButton.textContent = uiT("saveChanges", {}, "Save changes");
   saveButton.disabled = Boolean(capture);
   dialog.showModal();
   thoughts.focus();
@@ -2169,7 +2422,9 @@ function openNoteEditor(note, trigger, capture = null) {
 async function captureExcerpt(session) {
   const result = await chrome.runtime.sendMessage(session.capture);
   if (!result?.success || !result.note) {
-    throw new Error(result?.message || result?.error || "Could not save the excerpt. Try again.");
+    throw new Error(
+      result?.message || result?.error || uiT("couldNotSaveExcerpt", {}, "Could not save the excerpt. Try again."),
+    );
   }
   session.note = result.note;
   session.capture = null;
@@ -2202,11 +2457,11 @@ async function openExcerptNote({ text, seconds, trigger }) {
   const saveButton = document.getElementById("saveNoteEdit");
   try {
     await captureExcerpt(session);
-    if (noteEditorSession === session) status.textContent = "Excerpt saved";
+    if (noteEditorSession === session) status.textContent = uiT("excerptSaved", {}, "Excerpt saved");
   } catch (error) {
     if (noteEditorSession === session) {
       status.textContent = error.message;
-      saveButton.textContent = "Retry save";
+      saveButton.textContent = uiT("retrySave", {}, "Retry save");
     }
   } finally {
     if (noteEditorSession === session) saveButton.disabled = false;
@@ -2234,7 +2489,9 @@ async function submitNoteEdit(event) {
       const result = await chrome.runtime.sendMessage({
         action: "updateNote", noteId: note.id, topic, annotation, previous, topicEdited: noteTopicInput.edited,
       });
-      if (!result?.success) throw new Error(result?.error || "Could not save changes.");
+      if (!result?.success) {
+        throw new Error(result?.error || uiT("couldNotSaveChanges", {}, "Could not save changes."));
+      }
     }
     if (noteEditorSession === session && dialog.open) dialog.close();
   } catch (error) {
@@ -2248,7 +2505,7 @@ async function submitNoteEdit(event) {
 }
 
 // ============================================================
-// AUTO-SCROLL — Follow video playback in transcript
+// AUTO-SCROLL: Follow video playback in transcript
 // ============================================================
 // While a video plays, the transcript automatically scrolls to show which
 // 30-second chunk is currently being spoken. If the user manually scrolls
@@ -2313,7 +2570,7 @@ async function playbackTrackingTick() {
     });
     if (response && generation === digestGeneration) highlightActiveEntry(response.currentTime || 0);
   } catch (error) {
-    // Silently ignore — YouTube tab might be closed or navigated away
+    // Silently ignore: video tab might be closed or navigated away
   }
 }
 
@@ -2391,7 +2648,7 @@ function onContentAreaScroll() {
   // (smooth scroll animations can last longer than a simple boolean flag)
   if (Date.now() - lastAutoScrollTime < 1000) return;
 
-  // User scrolled manually — disable auto-scroll and show the button
+  // User scrolled manually: disable auto-scroll and show the button
   if (autoScrollEnabled && autoScrollInterval) {
     autoScrollEnabled = false;
     document.getElementById("followPlaybackBtn").style.display = "block";
@@ -2535,7 +2792,7 @@ function restorePendingTranscriptViewState(videoId) {
 }
 
 // ============================================================
-// UNIVERSAL DISPLAY LANGUAGE — Original / Chinese / aligned bilingual
+// UNIVERSAL DISPLAY LANGUAGE: Original / Chinese / aligned bilingual
 // ============================================================
 
 async function loadDisplayLanguageMode(videoId) {
@@ -2825,8 +3082,8 @@ async function translateTranscript() {
   if (nativeChinese || (panelConfig && !panelConfig.hasAiKey)) {
     renderTranscript();
     document.getElementById("transcriptModeNotice").textContent = nativeChinese
-      ? "This subtitle track is already in Chinese. Showing its original text."
-      : "Showing original subtitles. Add your DeepSeek API key in Settings to translate them.";
+      ? uiT("transcriptAlreadyZh", {}, "This subtitle track is already in Chinese. Showing its original text.")
+      : uiT("transcriptNeedKey", {}, "Showing original subtitles. Add your DeepSeek API key in Vistill Settings to translate them.");
     return;
   }
 

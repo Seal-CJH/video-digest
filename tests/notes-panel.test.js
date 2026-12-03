@@ -154,6 +154,8 @@ test("a Bilibili part without captions offers a retry and keeps local notes open
   assert.equal(tabs.some(tab => tab.hidden), false);
   assert.equal(document.getElementById("errorTitle").textContent, "No subtitles for this part");
   assert.equal(document.getElementById("errorBtn").textContent, "Try Again");
+  assert.equal(document.getElementById("errorNotesBtn").hidden, false);
+  assert.equal(document.getElementById("errorNotesBtn").textContent, "Open Notes");
   context.switchTab("notes");
   assert.equal(document.getElementById("resultsState").style.display, "block");
   assert.equal(document.getElementById("videoTitle").textContent, "单板进阶");
@@ -261,4 +263,48 @@ test("overlapping batches share only requests for the same video, language and s
   } }));
   const results = await Promise.all(work);
   assert.deepEqual(results.map(items => Array.from(items, item => item.text)), [["0"], ["0", "1"], ["2"], ["3"], ["4"]]);
+});
+
+test("deleting a note offers a 5-second undo window before committing storage deletion", async () => {
+  const deleted = [];
+  const timers = new Map();
+  let nextTimer = 0;
+  const { context, document } = panel(async (message) => {
+    if (message.action === "deleteNote") deleted.push(message.noteId);
+    return { success: true };
+  });
+  context.setTimeout = (fn, delay) => {
+    const id = ++nextTimer;
+    timers.set(id, { fn, delay });
+    return id;
+  };
+  context.clearTimeout = (id) => timers.delete(id);
+  vm.runInContext(`
+    savedNotes = [
+      { id: "note_a", videoId: "abcdef12345", text: "First" },
+      { id: "note_b", videoId: "abcdef12345", text: "Second" },
+    ];
+    renderNotes = () => { updateNotesTabCount(); };
+  `, context);
+
+  context.scheduleNoteDeletion("note_a");
+  assert.deepEqual(Array.from(context.notesInView(), (n) => n.id), ["note_b"]);
+  assert.equal(document.getElementById("notesUndoToast").hidden, false);
+  assert.equal(document.getElementById("notesTabCount").textContent, "1");
+  assert.equal(deleted.length, 0);
+  assert.equal([...timers.values()][0].delay, 5000);
+
+  context.undoNoteDeletion();
+  assert.equal(timers.size, 0);
+  assert.equal(document.getElementById("notesUndoToast").hidden, true);
+  assert.deepEqual(Array.from(context.notesInView(), (n) => n.id), ["note_a", "note_b"]);
+  assert.equal(deleted.length, 0);
+
+  context.scheduleNoteDeletion("note_a");
+  context.scheduleNoteDeletion("note_b");
+  assert.deepEqual(deleted, ["note_a"]);
+  const remaining = [...timers.values()][0];
+  await remaining.fn();
+  assert.deepEqual(deleted, ["note_a", "note_b"]);
+  assert.equal(document.getElementById("notesUndoToast").hidden, true);
 });

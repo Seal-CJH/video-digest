@@ -18,7 +18,7 @@ const notes = [
 test("a topic export collects notes from different videos with annotations and timestamp links", () => {
   const { filename, markdown } = build(notes, { topic: "网球正手" });
   assert.equal(filename, "网球正手.md");
-  assert.ok(markdown.startsWith('---\ntitle: "网球正手"\ntags:\n  - video-digest\ntopics:\n  - "网球正手"\n---\n'));
+  assert.ok(markdown.startsWith('---\ntitle: "网球正手"\ntags:\n  - vistill\ntopics:\n  - "网球正手"\n---\n'));
   assert.ok(markdown.includes("> 先转肩\n> 再挥拍，练习 [[引拍]]。"));
   assert.ok(markdown.includes("https://www.youtube.com/watch?v=abcdefghijk&t=75s"));
   assert.ok(markdown.includes("https://www.youtube.com/watch?v=12345678901&t=123s"));
@@ -27,7 +27,10 @@ test("a topic export collects notes from different videos with annotations and t
 });
 
 test("the notebook groups interleaved videos by topic and keeps legacy notes", () => {
-  const { markdown } = build(notes);
+  const { filename, markdown } = build(notes);
+  assert.equal(filename, "Vistill Notes.md");
+  assert.ok(markdown.startsWith('---\ntitle: "Vistill Notes"\ntags:\n  - vistill\n'));
+  assert.ok(markdown.includes("\n# Vistill Notes\n"));
   assert.deepEqual(markdown.match(/^## .+$/gm), ["## 网球正手", "## Unfiled"]);
   assert.match(markdown, /先转肩[\s\S]*留出击球空间[\s\S]*## Unfiled[\s\S]*Old note/);
   const unfiled = build(notes, { topic: "" });

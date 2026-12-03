@@ -136,7 +136,11 @@ test("native Bilibili captions need no key, and enabling DeepSeek unlocks Overvi
   assert.equal(fetch.videoId, id);
   assert.equal(fetch.tabId, 7);
   assert.equal(panel.pending.length, 0);
-  assert.match(panel.element("chapterList").children[0].textContent, /DeepSeek/);
+  const keyNotice = panel.element("chapterList").children[0];
+  assert.equal(keyNotice.className, "status-card");
+  assert.match(keyNotice.textContent, /DeepSeek/);
+  keyNotice.children[0].click();
+  assert.equal(panel.messages.at(-1).action, "openOptions");
   panel.run('currentTranscriptMode = "zh"; translateTranscript()');
   assert.match(panel.element("transcriptModeNotice").textContent, /DeepSeek/);
   panel.run('currentTranscriptMode = "original";');

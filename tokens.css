@@ -1,0 +1,173 @@
+/*
+ * VISTILL DESIGN TOKENS
+ * Warm Paper (Light) and Espresso Dark (Dark)
+ *
+ * Shared single source of truth imported by sidepanel.html, options.html,
+ * and note-card.html. All text pairs are verified >= 4.5:1 (WCAG 2.1 AA)
+ * and interactive UI boundaries >= 3.0:1 across both themes.
+ */
+
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  /* Surfaces */
+  --bg: #f7f3ec;
+  --surface: #ffffff;
+  --surface-raised: #fbf8f3;
+  --surface-overlay: #ffffff;
+
+  /* Borders */
+  --border: #e6dfd3;
+  --border-strong: #948979;
+
+  /* Ink */
+  --text: #2c2822;
+  --text-secondary: #5c5349;
+  --text-muted: #6e655b;
+
+  /* Primary Terracotta Accent */
+  --accent-fill: #b5563f;
+  --accent-fill-hover: #9d4732;
+  --on-accent: #ffffff;
+  --accent-ink: #984430;
+  --accent-subtle: #f6e8e3;
+
+  /* Secondary Sage Accent (topics, saved states) */
+  --sage-fill: #4f6346;
+  --on-sage: #ffffff;
+  --sage-ink: #44573c;
+  --sage-subtle: #eaf0e6;
+
+  /* Semantic */
+  --danger: #a62e2e;
+  --danger-subtle: #faeaea;
+  --highlight-bg: #f4dca8;
+  --highlight-active: #e5b567;
+  --focus-ring: #b5563f;
+  --backdrop: rgba(44, 40, 34, 0.42);
+
+  /* Elevation */
+  --shadow-sm: 0 1px 3px rgba(58, 46, 32, 0.07);
+  --shadow-md: 0 6px 20px rgba(58, 46, 32, 0.1);
+  --shadow-lg: 0 16px 40px rgba(44, 34, 24, 0.22);
+
+  /* Spacing scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+
+  /* Radii */
+  --r-xs: 6px;
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-xl: 20px;
+  --r-pill: 999px;
+
+  /* Self-contained typography (zero external font requests) */
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Menlo", "Consolas", monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    /* Surfaces */
+    --bg: #181613;
+    --surface: #221f1b;
+    --surface-raised: #2b2722;
+    --surface-overlay: #302b25;
+
+    /* Borders */
+    --border: #36312a;
+    --border-strong: #7c7265;
+
+    /* Ink */
+    --text: #f1ece4;
+    --text-secondary: #c0b6a8;
+    --text-muted: #9c9284;
+
+    /* Primary Terracotta Accent */
+    --accent-fill: #d97b62;
+    --accent-fill-hover: #e38c75;
+    --on-accent: #181613;
+    --accent-ink: #eba08b;
+    --accent-subtle: #3a251f;
+
+    /* Secondary Sage Accent */
+    --sage-fill: #8ea883;
+    --on-sage: #181613;
+    --sage-ink: #a5bd99;
+    --sage-subtle: #242e21;
+
+    /* Semantic */
+    --danger: #f08686;
+    --danger-subtle: #3c2222;
+    --highlight-bg: #4d3c1e;
+    --highlight-active: #7d5b20;
+    --focus-ring: #e38c75;
+    --backdrop: rgba(12, 10, 8, 0.64);
+
+    /* Elevation */
+    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+    --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.42);
+    --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.58);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --bg: #181613;
+  --surface: #221f1b;
+  --surface-raised: #2b2722;
+  --surface-overlay: #302b25;
+
+  /* Borders */
+  --border: #36312a;
+  --border-strong: #7c7265;
+
+  /* Ink */
+  --text: #f1ece4;
+  --text-secondary: #c0b6a8;
+  --text-muted: #9c9284;
+
+  /* Primary Terracotta Accent */
+  --accent-fill: #d97b62;
+  --accent-fill-hover: #e38c75;
+  --on-accent: #181613;
+  --accent-ink: #eba08b;
+  --accent-subtle: #3a251f;
+
+  /* Secondary Sage Accent */
+  --sage-fill: #8ea883;
+  --on-sage: #181613;
+  --sage-ink: #a5bd99;
+  --sage-subtle: #242e21;
+
+  /* Semantic */
+  --danger: #f08686;
+  --danger-subtle: #3c2222;
+  --highlight-bg: #4d3c1e;
+  --highlight-active: #7d5b20;
+  --focus-ring: #e38c75;
+  --backdrop: rgba(12, 10, 8, 0.64);
+
+  /* Elevation */
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.42);
+  --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.58);
+}
+
+/* Universal accessible keyboard focus ring across all Vistill surfaces */
+:where(button, a, input, textarea, select, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
