@@ -75,6 +75,7 @@ test("release copy documents current scope without em dashes", () => {
   assert.doesNotMatch(packageJson.description, /—/);
 
   assert.equal(manifest.name, "Vistill");
+  assert.equal(manifest.homepage_url, "https://github.com/Seal-CJH/vistill");
   assert.equal(packageJson.name, "vistill");
   assert.match(read("scripts/package-extension.sh"), /vistill-v\$version\.zip/);
   assert.match(read(".github/workflows/ci.yml"), /dist\/vistill-v\*\.zip/);
@@ -83,7 +84,10 @@ test("release copy documents current scope without em dashes", () => {
     assert.match(doc, /Zara Zhang/);
     assert.match(doc, /Seal-CJH/);
     const installPrompt = doc.split("\n").find((line) => line.startsWith("> "));
-    assert.ok(installPrompt?.includes("https://github.com/Seal-CJH/video-digest"));
+    assert.ok(installPrompt?.includes("https://github.com/Seal-CJH/vistill"));
+    assert.match(doc, /https:\/\/github\.com\/Seal-CJH\/vistill\/releases\/latest/);
+    assert.match(doc, /https:\/\/github\.com\/Seal-CJH\/vistill\/tree\/main/);
+    assert.doesNotMatch(doc, /Seal-CJH\/video-digest/);
   }
   assert.match(read("LICENSE"), /Copyright \(c\) 2026 Zara Zhang/);
   assert.match(readme, /^# Vistill$/m);
@@ -92,8 +96,8 @@ test("release copy documents current scope without em dashes", () => {
     /Study YouTube and Bilibili videos in one Chrome side panel\./,
   );
   assert.doesNotMatch(readme, /before deciding how much of it to watch/i);
-  assert.match(readme, /raw\.githubusercontent\.com\/Seal-CJH\/video-digest\/main\/scripts\/install\.sh/);
-  assert.match(readme, /raw\.githubusercontent\.com\/Seal-CJH\/video-digest\/main\/scripts\/install\.ps1/);
+  assert.match(readme, /raw\.githubusercontent\.com\/Seal-CJH\/vistill\/main\/scripts\/install\.sh/);
+  assert.match(readme, /raw\.githubusercontent\.com\/Seal-CJH\/vistill\/main\/scripts\/install\.ps1/);
   assert.match(readme, /^### Option 2: Install with your coding agent$/m);
   assert.match(
     readme,
@@ -114,8 +118,8 @@ test("release copy documents current scope without em dashes", () => {
   assert.doesNotMatch(readme, /^## Contributing$/m);
   assert.match(chineseReadme, /^# Vistill \(视澄\)$/m);
   assert.match(chineseReadme, /在 Chrome 侧边栏[\s\S]*学习 YouTube 和 B 站视频/);
-  assert.match(chineseReadme, /raw\.githubusercontent\.com\/Seal-CJH\/video-digest\/main\/scripts\/install\.sh/);
-  assert.match(chineseReadme, /raw\.githubusercontent\.com\/Seal-CJH\/video-digest\/main\/scripts\/install\.ps1/);
+  assert.match(chineseReadme, /raw\.githubusercontent\.com\/Seal-CJH\/vistill\/main\/scripts\/install\.sh/);
+  assert.match(chineseReadme, /raw\.githubusercontent\.com\/Seal-CJH\/vistill\/main\/scripts\/install\.ps1/);
   assert.match(chineseReadme, /^### 方式 2：让你的编程 Agent 帮你安装$/m);
   assert.match(
     chineseReadme,
@@ -181,6 +185,7 @@ test("release copy documents current scope without em dashes", () => {
   const optionsPage = read("options.html");
   const optionsStyles = read("options.css");
   const optionsScript = read("options.js");
+  assert.match(optionsPage, /https:\/\/github\.com\/Seal-CJH\/vistill/);
   assert.match(optionsPage, /dash\.supadata\.ai\/auth\/sign-up/i);
   assert.match(optionsPage, /platform\.deepseek\.com\/api_keys/i);
   assert.doesNotMatch(optionsPage, /<select\b/i);

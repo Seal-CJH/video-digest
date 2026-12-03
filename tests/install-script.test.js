@@ -26,6 +26,7 @@ function createSampleVistillZip(tmpRoot) {
 
 test("install.sh passes bash syntax check and installs/updates cleanly from a Vistill ZIP", () => {
   execFileSync("bash", ["-n", installSh], { stdio: "pipe" });
+  assert.match(fs.readFileSync(installSh, "utf8"), /REPO="Seal-CJH\/vistill"/);
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vistill-install-test-"));
   try {
@@ -178,9 +179,9 @@ test("install.sh rejects archives missing manifest.json or wrong extension name 
   }
 });
 
-test("install.ps1 targets Seal-CJH/video-digest releases, verifies Vistill, and preserves legacy installs", () => {
+test("install.ps1 targets Seal-CJH/vistill releases, verifies Vistill, and preserves legacy installs", () => {
   const ps1 = fs.readFileSync(installPs1, "utf8");
-  assert.match(ps1, /\$Repo\s*=\s*"Seal-CJH\/video-digest"/);
+  assert.match(ps1, /\$Repo\s*=\s*"Seal-CJH\/vistill"/);
   assert.match(ps1, /releases\/latest/);
   assert.match(ps1, /vistill-\$Tag\.zip/);
   assert.match(ps1, /manifest\.json/);

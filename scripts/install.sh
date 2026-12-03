@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-REPO="Seal-CJH/video-digest"
+REPO="Seal-CJH/vistill"
 DEFAULT_DIR="$HOME/Documents/vistill"
 LEGACY_DIR="$HOME/Documents/video-digest"
 EXPLICIT_DIR="${1:-${VISTILL_DIR:-${VIDEO_DIGEST_DIR:-}}}"

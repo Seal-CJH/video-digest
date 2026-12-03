@@ -19,13 +19,13 @@ Vistill is installed locally from GitHub (not on the Chrome Web Store). Choose t
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Seal-CJH/video-digest/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Seal-CJH/vistill/main/scripts/install.sh | bash
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/Seal-CJH/video-digest/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/Seal-CJH/vistill/main/scripts/install.ps1 | iex
 ```
 
 The script downloads the latest release, extracts it to a permanent folder (`~/Documents/vistill` or `%USERPROFILE%\Documents\vistill` for fresh installs), copies the path, and highlights the folder in Finder / Explorer. If you already installed an earlier **Video Digest** copy in `~/Documents/video-digest` or `%USERPROFILE%\Documents\video-digest`, the installer updates that folder in place so Chrome preserves your extension ID, saved notes, screenshots, and API keys.
@@ -35,20 +35,20 @@ Then load it into Chrome in 10 seconds:
 2. Drag the highlighted `vistill` folder onto the page (or click **Load unpacked** and select that folder, which contains `manifest.json`).
 3. Keep the folder in place. Run the same command again anytime to update, then click **Reload** in `chrome://extensions` (your notes and settings stay intact).
 
-*Want the latest unreleased `main` branch? Run `VISTILL_REF=main curl -fsSL https://raw.githubusercontent.com/Seal-CJH/video-digest/main/scripts/install.sh | bash` (macOS/Linux) or `$env:VISTILL_REF="main"; irm https://raw.githubusercontent.com/Seal-CJH/video-digest/main/scripts/install.ps1 | iex` (Windows). Legacy `VIDEO_DIGEST_*` environment variables remain supported.*
+*Want the latest unreleased `main` branch? Run `VISTILL_REF=main curl -fsSL https://raw.githubusercontent.com/Seal-CJH/vistill/main/scripts/install.sh | bash` (macOS/Linux) or `$env:VISTILL_REF="main"; irm https://raw.githubusercontent.com/Seal-CJH/vistill/main/scripts/install.ps1 | iex` (Windows). Legacy `VIDEO_DIGEST_*` environment variables remain supported.*
 
 ### Option 2: Install with your coding agent
 
 Send this message to your coding agent (no CLI knowledge required):
 
-> Download or clone this project into a permanent folder I choose, tell me its exact full path, and use that same folder for Chrome's Load unpacked step. If I need a suggestion during this first installation, offer `~/Documents/vistill` on macOS or Linux, or `%USERPROFILE%\Documents\vistill` on Windows, but do not assume either path. Walk me through installation and setup in simple terms. https://github.com/Seal-CJH/video-digest
+> Download or clone this project into a permanent folder I choose, tell me its exact full path, and use that same folder for Chrome's Load unpacked step. If I need a suggestion during this first installation, offer `~/Documents/vistill` on macOS or Linux, or `%USERPROFILE%\Documents\vistill` on Windows, but do not assume either path. Walk me through installation and setup in simple terms. https://github.com/Seal-CJH/vistill
 
 Your agent should guide you through selecting the exact project folder you chose in Chrome with **Load unpacked**, opening Settings, and testing on a captioned YouTube or Bilibili video. Never paste an API key into an AI chat, source file, screenshot, or public message.
 
 <details>
 <summary><strong>Option 3: Manual ZIP download</strong></summary>
 
-1. Download the latest `vistill-v*.zip` from [Releases](https://github.com/Seal-CJH/video-digest/releases/latest) (or choose **Code → Download ZIP** on [main](https://github.com/Seal-CJH/video-digest/tree/main) for the latest source updates).
+1. Download the latest `vistill-v*.zip` from [Releases](https://github.com/Seal-CJH/vistill/releases/latest) (or choose **Code → Download ZIP** on [main](https://github.com/Seal-CJH/vistill/tree/main) for the latest source updates).
 2. Unzip it into a permanent folder (for example `~/Documents/vistill` on macOS/Linux or `%USERPROFILE%\Documents\vistill` on Windows; if upgrading an existing unpacked Video Digest folder, overwrite that same folder in place so Chrome keeps your saved notes and API keys).
 3. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and select the exact project folder you chose, which must contain `manifest.json`.
 4. To update, overwrite the same folder and click **Reload** at `chrome://extensions`. Moving or deleting the source folder breaks the unpacked extension until you load it again from the new location.

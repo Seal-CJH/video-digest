@@ -1,6 +1,6 @@
 $ErrorActionPreference = "Stop"
 
-$Repo = "Seal-CJH/video-digest"
+$Repo = "Seal-CJH/vistill"
 $DefaultDir = Join-Path $env:USERPROFILE "Documents\vistill"
 $LegacyDir = Join-Path $env:USERPROFILE "Documents\video-digest"
 $ExplicitDir = if ($env:VISTILL_DIR) {

@@ -4,7 +4,7 @@
   "version": "2.0.0",
   "minimum_chrome_version": "116",
   "description": "Distill YouTube and Bilibili videos into bilingual transcripts, AI chapters, framed notes, and Obsidian Markdown exports.",
-  "homepage_url": "https://github.com/Seal-CJH/video-digest",
+  "homepage_url": "https://github.com/Seal-CJH/vistill",
   "permissions": ["sidePanel", "storage", "unlimitedStorage", "tabs", "scripting"],
   "host_permissions": [
     "https://www.youtube.com/*",

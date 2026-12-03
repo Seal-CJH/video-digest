@@ -19,13 +19,13 @@ Vistill (视澄) 通过 GitHub 本地安装（未上架 Chrome 应用商店）�
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Seal-CJH/video-digest/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Seal-CJH/vistill/main/scripts/install.sh | bash
 ```
 
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/Seal-CJH/video-digest/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/Seal-CJH/vistill/main/scripts/install.ps1 | iex
 ```
 
 脚本会自动拉取最新 Release 包、校验并解压到固定目录（全新安装默认为 `~/Documents/vistill` 或 `%USERPROFILE%\Documents\vistill`）、复制路径，并在访达 / 文件资源管理器中高亮弹出文件夹。如果你此前已经在 `~/Documents/video-digest` 或 `%USERPROFILE%\Documents\video-digest` 安装过旧版 **Video Digest**，脚本会自动原地更新该目录，确保 Chrome 保留原有的扩展 ID、本地笔记、截图和 API Key。
@@ -35,20 +35,20 @@ irm https://raw.githubusercontent.com/Seal-CJH/video-digest/main/scripts/install
 2. 直接把刚弹出的 `vistill` 文件夹**拖进页面**即可完成安装（或点击 **加载已解压的扩展程序** 选择该目录，内含 `manifest.json`）。
 3. 请勿移动或删除该目录。后续更新只需再跑一遍同一条命令，然后在 `chrome://extensions` 点击 **重新加载**（本地笔记与 Key 全部保留）。
 
-*如需体验尚未打 Tag 的最新 `main` 分支，可执行 `VISTILL_REF=main curl -fsSL https://raw.githubusercontent.com/Seal-CJH/video-digest/main/scripts/install.sh | bash`（macOS/Linux）或 `$env:VISTILL_REF="main"; irm https://raw.githubusercontent.com/Seal-CJH/video-digest/main/scripts/install.ps1 | iex`（Windows）。旧版 `VIDEO_DIGEST_*` 环境变量继续兼容。*
+*如需体验尚未打 Tag 的最新 `main` 分支，可执行 `VISTILL_REF=main curl -fsSL https://raw.githubusercontent.com/Seal-CJH/vistill/main/scripts/install.sh | bash`（macOS/Linux）或 `$env:VISTILL_REF="main"; irm https://raw.githubusercontent.com/Seal-CJH/vistill/main/scripts/install.ps1 | iex`（Windows）。旧版 `VIDEO_DIGEST_*` 环境变量继续兼容。*
 
 ### 方式 2：让你的编程 Agent 帮你安装
 
 不会用命令行？直接把这段话发给你的编程 Agent：
 
-> 请把这个项目下载或克隆到我选择的长期保留文件夹，告诉我准确的完整路径，并让 Chrome“加载已解压的扩展程序”使用同一个文件夹。如果我在第一次安装时需要位置建议，可以推荐 macOS 或 Linux 上的 `~/Documents/vistill`，或 Windows 上的 `%USERPROFILE%\Documents\vistill`，但不要假设我一定使用这些路径。请用简单易懂的语言一步一步指导我完成安装和配置。https://github.com/Seal-CJH/video-digest
+> 请把这个项目下载或克隆到我选择的长期保留文件夹，告诉我准确的完整路径，并让 Chrome“加载已解压的扩展程序”使用同一个文件夹。如果我在第一次安装时需要位置建议，可以推荐 macOS 或 Linux 上的 `~/Documents/vistill`，或 Windows 上的 `%USERPROFILE%\Documents\vistill`，但不要假设我一定使用这些路径。请用简单易懂的语言一步一步指导我完成安装和配置。https://github.com/Seal-CJH/vistill
 
 Agent 会指导你在 Chrome 中通过“加载已解压的扩展程序”选择你刚才确定的那个准确项目文件夹，并指引你打开设置页。**切勿把 API Key 发到 AI 对话、代码或截图中**，请自己在设置页面粘贴。
 
 <details>
 <summary><strong>方式 3：手动下载 ZIP 安装</strong></summary>
 
-1. 在 [Releases](https://github.com/Seal-CJH/video-digest/releases/latest) 下载最新版 `vistill-v*.zip`（或直接在 [main 分支](https://github.com/Seal-CJH/video-digest/tree/main) 点击 **Code → Download ZIP** 获取最新源码）。
+1. 在 [Releases](https://github.com/Seal-CJH/vistill/releases/latest) 下载最新版 `vistill-v*.zip`（或直接在 [main 分支](https://github.com/Seal-CJH/vistill/tree/main) 点击 **Code → Download ZIP** 获取最新源码）。
 2. 解压到长期保留的文件夹（如 `~/Documents/vistill` 或 `%USERPROFILE%\Documents\vistill`；如从旧版 Video Digest 升级，直接覆盖原有目录即可保留本地笔记与 API Key）。
 3. 打开 `chrome://extensions`，开启 **开发者模式**，点击 **加载已解压的扩展程序**，选择你刚才确定的那个准确项目文件夹，其中必须包含 `manifest.json`。
 4. 更新时将新版覆盖到同一目录并在 `chrome://extensions` 点击 **重新加载**。如果移动或删除源代码文件夹，Chrome 中加载的扩展会失效，需要从新的位置重新加载。
